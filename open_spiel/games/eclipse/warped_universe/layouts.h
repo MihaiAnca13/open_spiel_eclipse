@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <array>
+#include <utility>
 #include "../sectors.h"
 
 namespace open_spiel::eclipse {
@@ -18,6 +19,47 @@ struct LayoutCell {
 };
 
 // Base 6-player layout (127 cells, completely unwarped)
+// 4-player Hyperlane map (bot data/tileAdjacencies_4p.properties): positions that
+// do not exist, and the edges leading elsewhere than the geometric neighbour.
+// (6, 7) is an unreachable grid corner, for edges without a lane.
+inline constexpr std::array<std::pair<int8_t, int8_t>, 25> HYPERLANE_ABSENT_CELLS = {{
+    {1, -1}, {-1, 1}, {2, -2}, {-1, 2}, {-2, 2}, {1, -2}, {3, -3}, {3, -2}, {-2, 3}, {-3, 3}, {-3, 2}, {2, -3}, {4, -4}, {4, -3}, {-2, 4}, {-3, 4}, {-4, 4}, {-4, 3}, {2, -4}, {3, -4}, {-3, 5}, {-4, 5}, {-5, 5}, {-5, 4}, {-5, 3}
+}};
+struct HyperlaneLink { int8_t q, r, edge, to_q, to_r, to_edge; };
+inline constexpr std::array<HyperlaneLink, 31> HYPERLANE_LINKS = {{
+    {0, 0, 1, 0, -1, 5},
+    {0, 0, 4, 0, -1, 5},
+    {1, 0, 2, 0, -1, 0},
+    {0, 1, 4, -2, 1, 0},
+    {0, 1, 3, -1, 0, 5},
+    {-1, 0, 5, 0, 1, 3},
+    {0, -1, 1, 2, -1, 3},
+    {0, -1, 0, 1, 0, 2},
+    {0, -1, 5, 0, 0, 1},
+    {2, -1, 1, 1, -3, 5},
+    {2, -1, 3, 0, -1, 1},
+    {2, -1, 2, 0, -2, 0},
+    {0, 2, 3, -2, 1, 5},
+    {-2, 1, 0, 0, 1, 4},
+    {-2, 1, 5, 0, 2, 3},
+    {-2, 1, 4, -1, 3, 2},
+    {0, -2, 0, 2, -1, 2},
+    {3, -1, 2, 1, -3, 0},
+    {-1, 3, 4, -4, 2, 0},
+    {-1, 3, 3, -3, 1, 5},
+    {-1, 3, 2, -2, 1, 4},
+    {-3, 1, 5, -1, 3, 3},
+    {1, -3, 1, 4, -2, 3},
+    {1, -3, 0, 3, -1, 2},
+    {1, -3, 5, 2, -1, 1},
+    {4, -2, 3, 1, -3, 1},
+    {4, -2, 2, 1, -4, 0},
+    {-1, 4, 3, -4, 2, 5},
+    {-4, 2, 0, -1, 3, 4},
+    {-4, 2, 5, -1, 4, 3},
+    {1, -4, 0, 4, -2, 2},
+}};
+
 inline constexpr std::array<LayoutCell, 127> BASE_LAYOUT_CELLS = {{
     {-6,  0, SectorType::OUTER},
     {-6,  1, SectorType::OUTER},

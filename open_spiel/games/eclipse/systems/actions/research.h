@@ -22,6 +22,7 @@ struct ResearchState {
     Phase phase = Phase::inactive;
     uint8_t player_id = 255;
     uint8_t activations_remaining = 0;
+    bool shrine_placed = false;  // Lyra: one Shrine per Research Action
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(ResearchState::Phase, {
@@ -40,10 +41,26 @@ inline std::ostream& operator<<(std::ostream& os, ResearchState::Phase phase) {
     }
 }
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ResearchState, phase, player_id, activations_remaining);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ResearchState, phase, player_id, activations_remaining, shrine_placed);
 
 
 namespace open_spiel::eclipse {
+
+constexpr int kTechTrackSlots = 7;
+constexpr int kShrineSpaces = 9;
+
+// Draw and resolve one Discovery Tile in the player's Starting Sector (Ancient
+// Labs, Magellan's fourth Tech, Lyra's second Shrine row).
+void ResolveHomeDiscovery(::State& state, uint8_t player_id);
+// Where the first pending one would be placed; nullptr if its reward needs a
+// Sector and the player Controls none.
+bool CanTakeHomeDiscovery(const ::State& state, uint8_t player_id);
+void TakeHomeDiscovery(::State& state, uint8_t player_id, bool take_reward);
+
+// `gray`: place next to a gray planet instead of one of the Shrine's colour.
+bool can_place_shrine(const ::State& state, uint8_t player_id, int space, bool gray, int cell);
+void place_shrine(::State& state, uint8_t player_id, int space, bool gray, int cell);
+bool can_place_any_shrine(const ::State& state, uint8_t player_id);
 
 // Returns the number of tiles (standard + rare) on a given track for the player.
 uint8_t get_track_tile_count(const ::Player& player, TechCategory category);

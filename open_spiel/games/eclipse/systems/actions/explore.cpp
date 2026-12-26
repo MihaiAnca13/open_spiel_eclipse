@@ -12,6 +12,7 @@
 #include "../../species.h"
 #include "../../state.h"
 #include "open_spiel/games/eclipse/warped_universe/adjacency.h"
+#include "open_spiel/games/eclipse/warped_universe/warped_universe.h"
 #include "../../tech.h"
 #include "move.h"  // can_leave_sector (pinning) for is_explore_anchor
 #include "research.h"
@@ -125,7 +126,7 @@ void clear_ring_bag_bit(State& state, SectorType ring, uint8_t bit) {
 // force a discard for lack of a connection.
 bool zone_has_wormhole_access(const State& state, uint8_t player_id, int q, int r) {
     const bool wormhole_generator =
-        state.players[player_id].has_tech(TechBit::WORMHOLE_GENERATOR);
+        state.players[player_id].has_wormhole_generator();
     for (uint8_t d = 0; d < 6; ++d) {
         auto [neighbor_coord, opposite_edge] = GetAdjacency(state, HexCoord{static_cast<int8_t>(q), static_cast<int8_t>(r)}, d);
 
@@ -185,7 +186,7 @@ bool grant_ancient_tech(State& state, Player& player) {
         const TechDefinition& def = TECH_TABLE[i];
         if (player.has_tech(def.bit)) continue;
         if (state.get_tech_tray_count(def.bit) == 0) continue;
-        if (get_track_tile_count(player, def.category) >= 8) continue;
+        if (get_track_tile_count(player, def.category) >= kTechTrackSlots) continue;
         if (best == nullptr || def.base_cost < best->base_cost) {
             best = &def;
         }
@@ -200,6 +201,8 @@ bool grant_ancient_tech(State& state, Player& player) {
         case TechCategory::RARE:     return false;
     }
     state.remove_from_tech_tray(best->bit);
+    if (best->bit == TechBit::ADVANCED_ROBOTICS) player.extra_influence_discs += 1;
+    if (best->bit == TechBit::QUANTUM_GRID) player.extra_influence_discs += 2;
     return true;
 }
 
@@ -225,7 +228,7 @@ void collect_explore_zones(const State& state, uint8_t player_id, bool first_onl
         }
     }
     const bool wormhole_generator =
-        state.players[player_id].has_tech(TechBit::WORMHOLE_GENERATOR);
+        state.players[player_id].has_wormhole_generator();
     // O(1) dedup keyed by the cell's stable index, replacing a linear rescan of
     // the growing output list per candidate.
     std::bitset<GALAXY_CELL_COUNT> listed;
@@ -358,7 +361,7 @@ std::vector<uint8_t> legal_explore_rotations(const State& state, uint8_t player_
     }
 
     const bool wormhole_generator =
-        state.players[player_id].has_tech(TechBit::WORMHOLE_GENERATOR);
+        state.players[player_id].has_wormhole_generator();
 
     for (uint8_t rot = 0; rot < 6; ++rot) {
         uint8_t my_mask = rotate_edge_mask(def->wormholes_mask, rot);
@@ -519,6 +522,29 @@ bool apply_explore_rotation(State& state, uint8_t player_id, uint8_t rotation) {
     cell.orbital_built = false;
     cell.monolith_built = false;
 
+    if (es.selected_sector_id == 295 || es.selected_sector_id == 395) {
+        const int side = es.selected_sector_id == 295 ? 1 : -1;
+        const uint16_t first = es.selected_sector_id == 295 ? 296 : 391;
+        for (int s = 0; s < 2; ++s) {
+            const HexCoord at{static_cast<int8_t>(7 * side), static_cast<int8_t>((7 - s) * side)};
+            Sector& sub = state.galaxy.at(at.q, at.r);
+            sub = Sector{};
+            sub.sector_id = static_cast<uint16_t>(first + s);
+            sub.coords = at;
+            sub.rotation = rotation;
+            // Ancient Orbitals and Monoliths cannot lie in a Nebula.
+            for (int i = static_cast<int>(state.discovery_bag.size()) - 1; i >= 0; --i) {
+                const DiscoveryBit tile = state.discovery_bag[i];
+                if (tile == DiscoveryBit::ANCIENT_ORBITAL || tile == DiscoveryBit::ANCIENT_MONOLITH) continue;
+                sub.discovery_tile_present = true;
+                sub.discovery_tile = tile;
+                state.discovery_bag[i] = state.discovery_bag.back();
+                state.discovery_bag.pop_back();
+                break;
+            }
+        }
+    }
+
     for (uint8_t i = 0; i < def->starting_ancients; ++i) {
         state.unit_registry.push_back(Unit{
             .player_id = NPC_PLAYER_ID,
@@ -532,6 +558,7 @@ bool apply_explore_rotation(State& state, uint8_t player_id, uint8_t rotation) {
     es.chosen_rotation = rotation;
     es.phase = ExplorePhase::claim_control;
     state.galaxy.RebuildSectorCoordMap();
+    if (state.options.galactic_events) RebuildWarpLinks(state);
     return true;
 }
 
@@ -545,7 +572,8 @@ bool claim_explore_control(State& state, uint8_t player_id, bool take_control) {
     Player& player = state.players[player_id];
 
     // Cannot take Control of an Ancient sector, except Descendants of Draco.
-    bool may_control = !has_ancients || is_draco(state, player_id);
+    bool may_control = (!has_ancients || is_draco(state, player_id)) &&
+                       def != nullptr && def->takes_disc();
     if (take_control && may_control && player.available_influence_discs() > 0) {
         cell.owner_id = player_id;
         ++player.disks_on_sectors;
@@ -553,7 +581,9 @@ bool claim_explore_control(State& state, uint8_t player_id, bool take_control) {
 
     // Discovery is only awarded immediately from an undefended sector; Ancient
     // sectors defer the tile to the Combat Phase discovery_award step.
-    if (cell.discovery_tile_present && !has_ancients) {
+    const bool black_hole = def != nullptr &&
+        (def->feature == SectorFeature::BLACK_HOLE || def->feature == SectorFeature::BLACK_HOLE_BORDER);
+    if (cell.discovery_tile_present && !has_ancients && !black_hole) {
         RevealDiscovery(state, cell);
         es.phase = ExplorePhase::discovery_reward;
     } else {
@@ -579,11 +609,7 @@ bool resolve_explore_discovery(State& state, uint8_t player_id, bool take_reward
         }
 
         if (part != ShipPartId::NONE) {
-            // Apply immediate resource side-effects if any (e.g. Muon Source gold)
-            if (drawn == DiscoveryBit::MUON_SOURCE) {
-                state.players[player_id].resources.gold += 2;
-            }
-
+            ++state.players[player_id].discovery_parts_used;
             // Transition to immediate upgrade choice phase!
             es.discovered_part = static_cast<uint8_t>(part);
             es.phase = ExplorePhase::discovery_upgrade;
@@ -658,17 +684,19 @@ bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, Dis
             ShipPartId part = part_for_discovery_bit(drawn);
             if (part == ShipPartId::NONE) return false;
             player.parts_inventory.push_back(part);
+            ++player.discovery_parts_used;
             return true;
         }
 
         case DiscoveryBit::MUON_SOURCE:
             player.resources.gold += 2;
             player.parts_inventory.push_back(ShipPartId::MUON_SOURCE);
+            ++player.discovery_parts_used;
             return true;
 
-        case DiscoveryBit::RESOURCE_SCIENCE_3_MONEY_3:
-            player.resources.science += 3;
+        case DiscoveryBit::RESOURCES_3MONEY_3ANY:
             player.resources.gold += 3;
+            ++player.pending_wild;
             return true;
 
         case DiscoveryBit::RESOURCES_2MAT_2S_3MONEY:
@@ -695,7 +723,12 @@ bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, Dis
             return true;
 
         case DiscoveryBit::VP_PER_3REP:
+            player.bonus_tiles |= kBonusRepTile;
+            return true;
         case DiscoveryBit::VP_PER_ARTIFACT:
+            player.bonus_tiles |= kBonusArtifactTile;
+            return true;
+
         case DiscoveryBit::NONE:
         default:
             return false;

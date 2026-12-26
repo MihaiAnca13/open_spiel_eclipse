@@ -29,10 +29,11 @@ struct NPC {
     uint8_t initiative;
 };
 
+// MEDIUM is the Worlds Afar sheet and HARD the advanced one, for all three.
 static const NPC NPC_TABLE[] = {
-    { NPCType::GCDS, NPCDifficulty::EASY, DieColor::YELLOW, DieColor::NONE, 4, 0, 2, 0 , 1, 0},
-    { NPCType::GCDS, NPCDifficulty::MEDIUM, DieColor::RED, DieColor::YELLOW, 1, 4, 2, 0, 3, 2 },
-    { NPCType::GCDS, NPCDifficulty::HARD, DieColor::ORANGE, DieColor::NONE, 2, 0, 2, 2, 4, 3 },
+    { NPCType::GCDS, NPCDifficulty::EASY, DieColor::YELLOW, DieColor::NONE, 4, 0, 2, 0, 7, 0},
+    { NPCType::GCDS, NPCDifficulty::MEDIUM, DieColor::ORANGE, DieColor::NONE, 2, 0, 2, 2, 4, 3},
+    { NPCType::GCDS, NPCDifficulty::HARD, DieColor::RED, DieColor::YELLOW, 1, 4, 2, 0, 3, 2 },
     { NPCType::GUARDIAN, NPCDifficulty::EASY, DieColor::YELLOW, DieColor::NONE, 3, 0, 2, 0, 2, 3 },
     { NPCType::GUARDIAN, NPCDifficulty::MEDIUM, DieColor::ORANGE, DieColor::NONE, 2, 0, 1, 1, 3, 2 },
     { NPCType::GUARDIAN, NPCDifficulty::HARD, DieColor::RED, DieColor::ORANGE, 1, 2, 1, 0, 3, 1 },

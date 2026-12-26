@@ -23,7 +23,7 @@ namespace open_spiel::eclipse
     {
         // Highest known valid sector id. The map needs MAX_SECTOR_ID + 1 slots
         // because sector ids are used directly as indices.
-        constexpr uint16_t MAX_SECTOR_ID = 395;
+        constexpr uint16_t MAX_SECTOR_ID = 399;
         constexpr std::size_t SECTOR_ID_LIMIT = static_cast<std::size_t>(MAX_SECTOR_ID) + 1;
         constexpr uint8_t INVALID_CELL = 255;
 
@@ -126,12 +126,6 @@ namespace open_spiel::eclipse
                         has_gcds[sector_idx] = 1;
                         continue;
                     }
-
-                    if (unit.type == ShipType::STARBASE)
-                    {
-                        continue; // Starbases do not count for pinning.
-                    }
-
                     if (unit.player_id == player_id)
                     {
                         ++friendly[sector_idx];
@@ -290,7 +284,7 @@ namespace open_spiel::eclipse
             if (!validate_unit_for_step(state, player_id, unit_idx, cache, ctx)) return false;
 
             const bool wormhole_generator =
-                state.players[player_id].has_tech(TechBit::WORMHOLE_GENERATOR);
+                state.players[player_id].has_wormhole_generator();
             uint8_t to_cell = INVALID_CELL;
             if (!has_wormhole_connection(state, cache, ctx.source_cell,
                                          direction, to_cell, wormhole_generator,
@@ -330,12 +324,12 @@ namespace open_spiel::eclipse
         }
 
         bool has_any_legal_move(const ::State& state, uint8_t player_id,
+                                const ::MoveState& ms,
                                 const MoveBoardCache& cache,
                                 const PinningAvailability& pinning)
         {
-            const ::MoveState& ms = state.move_state;
             const Player& player = state.players[player_id];
-            const bool wormhole_generator = player.has_tech(TechBit::WORMHOLE_GENERATOR);
+            const bool wormhole_generator = player.has_wormhole_generator();
 
             const std::size_t unit_count = state.unit_registry.size();
             for (std::size_t idx = 0; idx < unit_count; ++idx)
@@ -376,6 +370,11 @@ namespace open_spiel::eclipse
         void apply_step_bookkeeping(::State& state, uint8_t unit_idx, uint8_t movement_value)
         {
             ::MoveState& ms = state.move_state;
+            const Unit& unit = state.unit_registry[unit_idx];
+            const SectorDefinition* def = get_sector_definition(unit.sector_id);
+            const bool swallowed = def != nullptr &&
+                (def->feature == SectorFeature::BLACK_HOLE ||
+                 def->feature == SectorFeature::BLACK_HOLE_BORDER);
             if (ms.active_unit_idx != unit_idx || ms.steps_remaining == 0)
             {
                 // Fresh activation, possibly ending a previous ship's activation early.
@@ -385,6 +384,11 @@ namespace open_spiel::eclipse
             }
 
             --ms.steps_remaining;
+            if (swallowed)
+            {
+                state.black_hole_unit = unit_idx;  // the die ends this ship's movement
+                ms.steps_remaining = 0;
+            }
             if (ms.steps_remaining == 0)
             {
                 ms.active_unit_idx = 255;
@@ -421,7 +425,6 @@ namespace open_spiel::eclipse
         {
             if (unit.sector_id != sector_id) continue;
             if (unit.type == ShipType::GCDS) return false;  // GCDS pins all ships.
-            if (unit.type == ShipType::STARBASE) continue;  // Starbases do not count for pinning.
             if (unit.player_id == player_id) ++friendly;
             else
             {
@@ -471,7 +474,7 @@ namespace open_spiel::eclipse
         if (ms.phase != ::MoveState::Phase::choose_move || ms.player_id != player_id) return options;
 
         const Player& player = state.players[player_id];
-        const bool wormhole_generator = player.has_tech(TechBit::WORMHOLE_GENERATOR);
+        const bool wormhole_generator = player.has_wormhole_generator();
         const MoveBoardCache cache(state);
         const PinningAvailability pinning(state, player, player_id);
 
@@ -596,6 +599,16 @@ namespace open_spiel::eclipse
         return true;
     }
 
+    bool can_move_any_ship(const ::State& state, uint8_t player_id)
+    {
+        ::MoveState fresh{};
+        fresh.player_id = player_id;
+        fresh.activations_remaining = 1;
+        const MoveBoardCache cache(state);
+        const PinningAvailability pinning(state, state.players[player_id], player_id);
+        return has_any_legal_move(state, player_id, fresh, cache, pinning);
+    }
+
     bool begin_move(::State& state, uint8_t player_id)
     {
         if (player_id >= state.players.size()) return false;
@@ -619,7 +632,7 @@ namespace open_spiel::eclipse
         // Stay inactive when there is nothing to move so no disc is wasted.
         const MoveBoardCache cache(state);
         const PinningAvailability pinning(state, state.players[player_id], player_id);
-        if (!has_any_legal_move(state, player_id, cache, pinning))
+        if (!has_any_legal_move(state, player_id, ms, cache, pinning))
         {
             ms = ::MoveState{};
             return false;

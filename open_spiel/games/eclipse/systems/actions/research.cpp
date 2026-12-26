@@ -11,57 +11,137 @@
 #include "../../galaxy.h"
 #include "../../sectors.h"
 #include "explore.h"
+#include "influence.h"  // get_matching_track
 
 
 namespace open_spiel::eclipse {
 
 namespace {
 
-// Ancient Labs (Rare Tech, rulebook p.10): "Immediately draw and resolve one
-// Discovery Tile." Reused via apply_discovery_reward, the same resolution
-// Explore/Combat use for a non-interactive award. Some tiles (Monolith,
-// Orbital, Cruiser, Warp Portal) read "place ... in the Sector where found",
-// which a Research-triggered draw has no such Sector for.
-// ponytail: resolve those against the first Sector the player Controls in
-// board scan order, rather than adding a full choice-of-Sector decision node
-// -- the rulebook doesn't disambiguate a Research-triggered draw, and this
-// matches the existing "no eligible target -> kept for VP" fallback below.
-bool ResolveAncientLabsDiscovery(::State& state, uint8_t player_id) {
-    if (player_id >= state.players.size()) return false;
+// Shrine Board, left to right: resource (0 money, 1 science, 2 materials), cost.
+constexpr uint8_t kShrineColor[kShrineSpaces] = {1, 0, 2, 2, 1, 0, 0, 2, 1};
+constexpr uint8_t kShrineCost[kShrineSpaces] = {2, 3, 4, 3, 4, 5, 4, 5, 6};
+
+// Indexed by the number of tiles already on the track.
+constexpr uint8_t kTrackDiscount[] = {0, 1, 2, 3, 4, 6, 8};
+
+}  // namespace
+
+void ResolveHomeDiscovery(::State& state, uint8_t player_id) {
     ::Sector scratch{};  // no board Sector context; forces a bag draw
-    DiscoveryBit drawn = RevealDiscovery(state, scratch);
-    state.current_revealed_discovery = DiscoveryBit::NONE;  // resolved below, not left pending
-    if (drawn == DiscoveryBit::NONE) return false;  // bag empty
+    const DiscoveryBit drawn = RevealDiscovery(state, scratch);
+    state.current_revealed_discovery = DiscoveryBit::NONE;  // held by the player
+    if (drawn == DiscoveryBit::NONE) return;  // bag empty
+    state.players[player_id].pending_discoveries.push_back(drawn);
+}
 
-    const bool sector_tied =
-        drawn == DiscoveryBit::ANCIENT_MONOLITH ||
-        drawn == DiscoveryBit::ANCIENT_ORBITAL ||
-        drawn == DiscoveryBit::ANCIENT_CRUISER ||
-        drawn == DiscoveryBit::WARP_PORTAL;
+namespace {
+// Some tiles (Monolith, Orbital, Cruiser, Warp Portal) go in a Sector: the
+// Starting Sector, else the first Controlled one in board order.
+int HomeDiscoveryCell(const ::State& state, uint8_t player_id) {
+    const uint16_t home = state.players[player_id].home_sector;
+    int first = -1;
+    for (int cell = 0; cell < GALAXY_CELL_COUNT; ++cell) {
+        const HexCoord coord = index_to_hex(cell);
+        const ::Sector& sector = state.galaxy.at(coord.q, coord.r);
+        if (sector.sector_id == 0 || sector.owner_id != player_id) continue;
+        if (sector.sector_id == home) return cell;
+        if (first < 0) first = cell;
+    }
+    return first;
+}
 
+bool SectorTied(DiscoveryBit drawn) {
+    return drawn == DiscoveryBit::ANCIENT_MONOLITH || drawn == DiscoveryBit::ANCIENT_ORBITAL ||
+           drawn == DiscoveryBit::ANCIENT_CRUISER || drawn == DiscoveryBit::WARP_PORTAL;
+}
+}  // namespace
+
+bool CanTakeHomeDiscovery(const ::State& state, uint8_t player_id) {
+    return !SectorTied(state.players[player_id].pending_discoveries[0]) ||
+           HomeDiscoveryCell(state, player_id) >= 0;
+}
+
+void TakeHomeDiscovery(::State& state, uint8_t player_id, bool take_reward) {
+    ::Player& player = state.players[player_id];
+    auto& pending = player.pending_discoveries;
+    if (pending.empty()) return;
+    const DiscoveryBit drawn = pending[0];
+    take_reward &= CanTakeHomeDiscovery(state, player_id);
+    ::Sector scratch{};
     ::Sector* target = &scratch;
-    if (sector_tied) {
-        target = nullptr;
-        for (int q = -GALAXY_RADIUS; q <= GALAXY_RADIUS && target == nullptr; ++q) {
-            for (int r = -GALAXY_RADIUS; r <= GALAXY_RADIUS; ++r) {
-                if (!in_galaxy_bounds(q, r)) continue;
-                ::Sector& s = state.galaxy.at(q, r);
-                if (s.owner_id == player_id) { target = &s; break; }
+    if (take_reward && SectorTied(drawn)) {
+        const int cell = HomeDiscoveryCell(state, player_id);
+        if (cell >= 0) {
+            const HexCoord coord = index_to_hex(cell);
+            target = &state.galaxy.at(coord.q, coord.r);
+        }
+    }
+    for (size_t i = 1; i < pending.size(); ++i) pending[i - 1] = pending[i];
+    pending.pop_back();
+    if (!take_reward || !apply_discovery_reward(state, player_id, *target, drawn)) {
+        player.discovery_vp_tiles_kept++;
+    }
+}
+
+bool can_place_shrine(const ::State& state, uint8_t player_id, int space, bool gray, int cell) {
+    const ::Player& player = state.players[player_id];
+    if (player.species_id != Species::LYRA || (player.shrines_placed >> space) & 1) return false;
+    const int color = kShrineColor[space];
+    const int stock = color == 0 ? player.resources.gold
+                    : color == 1 ? player.resources.science
+                                 : player.resources.materials;
+    if (stock < kShrineCost[space]) return false;
+    const HexCoord coord = index_to_hex(cell);
+    const ::Sector& sector = state.galaxy.at(coord.q, coord.r);
+    if (sector.sector_id == 0 || sector.owner_id != player_id ||
+        (sector.shrines >> (gray ? 3 : color)) & 1) {
+        return false;
+    }
+    const SectorDefinition* def = get_sector_definition(sector.sector_id);
+    if (def == nullptr) return false;
+    for (const auto& slot : def->slots) {
+        const bool any = slot.type == PlanetType::ANY || slot.type == PlanetType::ADV_ANY;
+        if (gray ? any : !any && static_cast<int>(get_matching_track(slot.type)) == color) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool can_place_any_shrine(const ::State& state, uint8_t player_id) {
+    if (state.players[player_id].species_id != Species::LYRA) return false;
+    for (int cell = 0; cell < GALAXY_CELL_COUNT; ++cell) {
+        const HexCoord coord = index_to_hex(cell);
+        if (state.galaxy.at(coord.q, coord.r).owner_id != player_id) continue;
+        for (int space = 0; space < kShrineSpaces; ++space) {
+            if (can_place_shrine(state, player_id, space, false, cell) ||
+                can_place_shrine(state, player_id, space, true, cell)) {
+                return true;
             }
         }
     }
-
-    if (target != nullptr && apply_discovery_reward(state, player_id, *target, drawn)) {
-        return true;
-    }
-    // No Sector the player Controls (sector-tied tiles only), or the reward
-    // didn't apply (e.g. that Sector already has a Monolith) -- kept for its
-    // 2 VP value, mirroring resolve_explore_discovery's own fallback.
-    state.players[player_id].discovery_vp_tiles_kept++;
-    return true;
+    return false;
 }
 
-}  // namespace
+void place_shrine(::State& state, uint8_t player_id, int space, bool gray, int cell) {
+    ::Player& player = state.players[player_id];
+    const int color = kShrineColor[space];
+    uint8_t& stock = color == 0 ? player.resources.gold
+                   : color == 1 ? player.resources.science
+                                : player.resources.materials;
+    stock -= kShrineCost[space];
+    const HexCoord coord = index_to_hex(cell);
+    state.galaxy.at(coord.q, coord.r).shrines |= 1 << (gray ? 3 : color);
+    player.shrines_placed |= 1 << space;
+
+    // Emptying a row of the Shrine Board pays its bonus once (row 1 is
+    // has_wormhole_generator()).
+    const int row = space / 3;
+    if (((player.shrines_placed >> (row * 3)) & 7) != 7) return;
+    if (row == 1) ResolveHomeDiscovery(state, player_id);
+    if (row == 2) ++player.extra_influence_discs;
+}
 
 uint8_t get_track_tile_count(const ::Player& player, TechCategory category) {
     uint64_t mask;
@@ -82,13 +162,13 @@ uint8_t get_track_tile_count(const ::Player& player, TechCategory category) {
         case TechCategory::RARE:
             return 0;  // rare techs are tracked via track masks
     }
-    return static_cast<uint8_t>(__builtin_popcount(mask & (RARE_BITMASK | range)));
+    return static_cast<uint8_t>(__builtin_popcountll(mask & (RARE_BITMASK | range)));
 }
 
 uint8_t calculate_research_cost(const ::Player& player, const TechDefinition& tech_def, TechCategory target_track) {
     // Discount = number of tiles already on target track (standard + rare).
     // Rare techs both give and receive discounts just like standard techs.
-    uint8_t discount = get_track_tile_count(player, target_track);
+    uint8_t discount = kTrackDiscount[std::min<int>(6, get_track_tile_count(player, target_track))];
 
     // Minor Species DISCOUNT_RESEARCH: subtract ability_param from cost
     // (rulebook: minimum science cost still applies).
@@ -122,8 +202,8 @@ bool research_tech(::State& state, uint8_t player_id, const TechDefinition& tech
         if (track_idx >= 3) return false; // Invalid track index
     }
 
-    // Check track capacity (max 8 tiles per track)
-    if (get_track_tile_count(player, target_track) >= 8) {
+    // Check track capacity (max 7 tiles per track)
+    if (get_track_tile_count(player, target_track) >= kTechTrackSlots) {
         return false;
     }
 
@@ -149,10 +229,16 @@ bool research_tech(::State& state, uint8_t player_id, const TechDefinition& tech
         player.warp_portal_eligible = true;
     }
 
-    // Ancient Labs (Rare Tech): immediately draw and resolve one Discovery
-    // Tile. See ResolveAncientLabsDiscovery for the resolution details.
+    // Ancient Labs (Rare Tech): immediately draw and resolve one Discovery Tile.
     if (tech_def.bit == TechBit::ANCIENT_LABS) {
-        ResolveAncientLabsDiscovery(state, player_id);
+        ResolveHomeDiscovery(state, player_id);
+    }
+
+    // Magellan: the first fourth Tech on any track resolves the board's tile.
+    if (player.species_id == Species::MAGELLAN && !player.mag_disc_used &&
+        get_track_tile_count(player, target_track) == 4) {
+        player.mag_disc_used = true;
+        ResolveHomeDiscovery(state, player_id);
     }
 
     // Artifact Key (Nano Tech): immediately gain 5 Resources of a single type

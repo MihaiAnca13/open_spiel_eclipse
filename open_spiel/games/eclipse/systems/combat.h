@@ -18,6 +18,7 @@
 
 // Forward declaration - State is in global namespace
 struct State;
+struct Unit;
 
 namespace open_spiel::eclipse {
 
@@ -53,7 +54,7 @@ struct CombatSectorInfo {
     uint16_t sector_id;
     uint8_t  participant_count;
     std::array<uint8_t, kMaxParticipantsPerBattle> participant_ids;
-    std::array<uint32_t, kMaxParticipantsPerBattle> latest_arrival;
+    std::array<uint32_t, kMaxParticipantsPerBattle> entry_order;
     uint8_t  defender_idx; // index into participant_ids
 };
 
@@ -80,7 +81,7 @@ inline void to_json(nlohmann::json& j, const CombatSectorInfo& s) {
         {"sector_id", s.sector_id},
         {"participant_count", s.participant_count},
         {"participant_ids", s.participant_ids},
-        {"latest_arrival", s.latest_arrival},
+        {"entry_order", s.entry_order},
         {"defender_idx", s.defender_idx},
     };
 }
@@ -89,7 +90,7 @@ inline void from_json(const nlohmann::json& j, CombatSectorInfo& s) {
     j.at("sector_id").get_to(s.sector_id);
     j.at("participant_count").get_to(s.participant_count);
     j.at("participant_ids").get_to(s.participant_ids);
-    j.at("latest_arrival").get_to(s.latest_arrival);
+    j.at("entry_order").get_to(s.entry_order);
     j.at("defender_idx").get_to(s.defender_idx);
 }
 
@@ -240,6 +241,8 @@ struct CombatState {
     // When true the active volley is a population bombardment: rolled hits
     // accumulate into pop_attack_damage_remaining instead of hitting ships.
     bool pending_dice_pop_attack = false;
+    // Damage of the current Antimatter Splitter die still to be assigned.
+    uint8_t pending_split_damage = 0;
 
     // Groups that have started retreating. Their ships remain in the battle
     // sector and can be targeted until their next activation.
@@ -303,6 +306,7 @@ struct CombatState {
         pending_die_index = 0;
         pending_dice_are_missiles = false;
         pending_dice_pop_attack = false;
+        pending_split_damage = 0;
         retreating_players.fill(255);
         retreating_types.fill(ShipType::INTERCEPTOR);
         retreating_destinations.fill(0);
@@ -378,6 +382,7 @@ inline void to_json(nlohmann::json& j, const CombatState& s) {
     j["pending_die_index"] = s.pending_die_index;
     j["pending_dice_are_missiles"] = s.pending_dice_are_missiles;
     j["pending_dice_pop_attack"] = s.pending_dice_pop_attack;
+    j["pending_split_damage"] = s.pending_split_damage;
     j["retreating_players"] = s.retreating_players;
     j["retreating_types"] = s.retreating_types;
     j["retreating_destinations"] = s.retreating_destinations;
@@ -442,6 +447,7 @@ inline void from_json(const nlohmann::json& j, CombatState& s) {
     if (j.contains("pending_die_index")) j.at("pending_die_index").get_to(s.pending_die_index);
     if (j.contains("pending_dice_are_missiles")) j.at("pending_dice_are_missiles").get_to(s.pending_dice_are_missiles);
     if (j.contains("pending_dice_pop_attack")) j.at("pending_dice_pop_attack").get_to(s.pending_dice_pop_attack);
+    if (j.contains("pending_split_damage")) j.at("pending_split_damage").get_to(s.pending_split_damage);
     if (j.contains("retreating_players")) j.at("retreating_players").get_to(s.retreating_players);
     if (j.contains("retreating_types")) j.at("retreating_types").get_to(s.retreating_types);
     if (j.contains("retreating_destinations")) j.at("retreating_destinations").get_to(s.retreating_destinations);
@@ -469,6 +475,7 @@ inline void from_json(const nlohmann::json& j, CombatState& s) {
 
 // Driver entry points called from eclipse.cc.
 void begin_combat_phase(::State& state);
+bool StepCombat(::State& state);
 
 // Helpers exposed for tests and the eclipse.cc integration layer.
 bool identify_combat_sectors(const ::State& state,
@@ -479,11 +486,20 @@ bool identify_combat_sectors(const ::State& state,
 // current volley (enemy in the active pair, in the active sector).
 bool IsLegalDieTarget(const ::State& state, uint8_t attacker_id,
                       size_t target_idx);
+bool DieHitsTarget(const ::State& state, uint8_t attacker_id,
+                   ShipType attacker_type, uint8_t roll, DieColor color,
+                   const ::Unit& target);
 
 // Resolve a single rolled die. `face` is the d6 result (1-6) produced by a
-// PendingRandomEvent::combat_roll chance node. Applies self-damage (Rift),
-// then either auto-resolves the die (miss, single viable target, or NPC fire)
+// PendingRandomEvent::combat_roll chance node. Once the volley is rolled it
+// either auto-resolves the die (miss, single viable target, or NPC fire)
 // or leaves it for the firing player to assign a target.
+// First die of the volley still to be rolled; pending_die_count if none.
+uint8_t NextUnrolledDie(const CombatState& cs);
+// True while Lyra may spend a Colony Ship on the missed die being resolved.
+bool LyraMayReroll(const ::State& state);
+void RerollMissedDie(::State& state);
+void KeepMissedDie(::State& state);
 void ResolveCombatDie(::State& state, uint8_t face);
 
 // Apply the firing player's chosen target for the die currently awaiting

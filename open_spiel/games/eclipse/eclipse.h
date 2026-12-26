@@ -45,14 +45,14 @@ class EclipseGame : public Game {
   bool GetRandomizeRacesParam() const {
     return ParameterValue<bool>("randomize_races");
   }
-  double GetRaceAlienProbParam() const {
-    return ParameterValue<double>("race_alien_prob");
-  }
   bool GetRandomizeNpcDifficultyParam() const {
     return ParameterValue<bool>("randomize_npc_difficulty");
   }
   bool GetRandomizeWarpedParam() const {
     return ParameterValue<bool>("randomize_warped");
+  }
+  bool GetRandomizeModulesParam() const {
+    return ParameterValue<bool>("randomize_modules");
   }
   double GetWarpedProbParam() const {
     return ParameterValue<double>("warped_prob");
@@ -73,6 +73,8 @@ class EclipseState : public State {
     explore_draw = 2,
     combat_roll = 3,
     reputation_draw = 4,
+    black_hole_roll = 5,  // outcome = die face 1-6
+    supernova_roll = 6,   // outcome = 6 * (die1 - 1) + (die2 - 1)
   };
 
   explicit EclipseState(std::shared_ptr<const Game> game);
@@ -94,6 +96,8 @@ class EclipseState : public State {
   void ObservationTensor(Player player, absl::Span<float> values) const override;
 
   const ::State& RawState() const { return eclipse_state_; }
+  // For search: re-deal hidden information in place.
+  ::State& MutableRawState() { return eclipse_state_; }
   PendingRandomEvent pending_random_event() const { return pending_random_event_; }
   void RestoreFromSnapshot(const SetupConfig& config,
                            const ::State& state,
@@ -101,6 +105,7 @@ class EclipseState : public State {
 
  protected:
   void DoApplyAction(Action action_id) override;
+  void ApplyActionImpl(Action action_id);
 
  private:
   std::shared_ptr<const EclipseGame> eclipse_game_;

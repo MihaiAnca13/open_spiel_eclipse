@@ -44,8 +44,21 @@ using open_spiel::eclipse::CANONICAL_PORTAL_PAIRINGS;
 
 #define MAX_PLAYERS 6
 
+// Setup variants of the bot, fixed for the whole game.
+struct GameOptions {
+    bool hyperlanes = false;       // 4 players only
+    bool rift_cannon = true;       // Rift Cannon Tech and Rift Conductor Part
+    bool community_parts = false;  // modded Improved Hull and Phase Shield
+    bool community_rep_mod = false;
+    bool galactic_events = false;  // pulsars, black holes, supernovas, nebulas
+    bool pass_turn_order = true;   // next Round is played in passing order
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(GameOptions, hyperlanes, rift_cannon, community_parts, community_rep_mod, galactic_events, pass_turn_order);
+
 constexpr uint8_t NPC_PLAYER_ID = 255;
-constexpr int total_influence_discs = 12;
+constexpr uint8_t kBonusRepTile = 1;       // 1 VP per 3 VP of Reputation tiles
+constexpr uint8_t kBonusArtifactTile = 2;  // 1 VP per Artifact
+constexpr int total_influence_discs = 13;
 
 struct Unit {
     uint8_t player_id; // NPC_PLAYER_ID for non-player units
@@ -53,7 +66,12 @@ struct Unit {
     uint16_t sector_id; // Current location (matches Sector::sector_id)
     uint8_t damage;     // Damage cubes currently assigned
     uint32_t arrival_order = 0; // Monotonic counter from State::next_arrival_order; 0 = legacy/default
+    uint8_t return_round = 0;    // Round a ship swallowed by a Black Hole returns
 };
+
+// Off-board sector ids of swallowed ships, by the kind of Black Hole.
+constexpr uint16_t BLACK_HOLE_SECTOR = 998;
+constexpr uint16_t BLACK_HOLE_BORDER_SECTOR = 997;
 
 inline void to_json(nlohmann::json& j, const Unit& u) {
     j = nlohmann::json{
@@ -61,7 +79,8 @@ inline void to_json(nlohmann::json& j, const Unit& u) {
         {"type", u.type},
         {"sector_id", u.sector_id},
         {"damage", u.damage},
-        {"arrival_order", u.arrival_order}
+        {"arrival_order", u.arrival_order},
+        {"return_round", u.return_round}
     };
 }
 
@@ -70,6 +89,7 @@ inline void from_json(const nlohmann::json& j, Unit& u) {
     j.at("type").get_to(u.type);
     j.at("sector_id").get_to(u.sector_id);
     j.at("damage").get_to(u.damage);
+    u.return_round = j.value("return_round", uint8_t{0});
     if (j.contains("arrival_order")) {
         j.at("arrival_order").get_to(u.arrival_order);
     } else {
@@ -84,7 +104,7 @@ constexpr int REPUTATION_TILE_COUNTS[] = { 12, 10, 7, 4 }; // values are 1, 2, 3
 // Production value = POPULATION_PRODUCTION_TABLE[cubes_on_track].
 static const int POPULATION_PRODUCTION_TABLE[] = { 28, 24, 21, 18, 15, 12, 10, 8, 6, 4, 3, 2, 0 };
 // Index 0 means no influence disk is used
-static const int INFLUENCE_UPKEEP_TABLE[] = { 0, 0, 1, 2, 3, 5, 7, 10, 13, 17, 21, 25, 30 };
+static const int INFLUENCE_UPKEEP_TABLE[] = { 0, 0, 0, 1, 2, 3, 5, 7, 10, 13, 17, 21, 25, 30 };
 
 enum class RoundPhase : uint8_t {
     ACTION = 0,
@@ -157,6 +177,21 @@ struct Player {
     // picks a resource type per chunk. Cleared when all chunks are resolved.
     uint8_t pending_artifact_key_chunks = 0;
 
+    uint16_t home_sector = 0;
+    uint8_t bonus_tiles = 0;            // kBonusRepTile | kBonusArtifactTile
+    uint8_t pending_wild = 0;           // "3 of any resource" discovery awaiting a choice
+    uint8_t discovery_parts_used = 0;   // Magellan: 1 VP each
+    bool mag_disc_used = false;         // Magellan: 4th-tech discovery already taken
+    uint16_t shrines_placed = 0;        // Lyra: bit i = Shrine Board space i is empty
+    // Discovery Tiles drawn in the Starting Sector awaiting reward-or-2VP.
+    FixedVector<DiscoveryBit, 4> pending_discoveries;
+    bool orbital_pending = false;       // Exiles: Orbital cube to place before the game
+
+    // Lyra's first Shrine row grants the Wormhole Generator ability.
+    [[nodiscard]] bool has_wormhole_generator() const {
+        return has_tech(TechBit::WORMHOLE_GENERATOR) || (shrines_placed & 7) == 7;
+    }
+
     // Helper to check if a tech is owned (checks all 3 track masks).
     [[nodiscard]] bool has_tech(TechBit tech) const {
         uint64_t b = static_cast<uint64_t>(tech);
@@ -178,7 +213,7 @@ struct Player {
 
 static_assert(static_cast<size_t>(ShipType::STARBASE) + 1 == 4, "The first 4 ShipType values must map to blueprints index 0-3");
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Player, id, score, species_id, is_ai, has_passed, disks_on_sectors, disks_on_actions, disks_on_reactions, resources, colony_ships_total, colony_ships_available, orbitals, monoliths, blueprints, reputation_track, trade_rate, extra_influence_discs, graveyard_counts, eliminated, vp_at_elimination, researched_techs_military, researched_techs_grid, researched_techs_nano, ambassador_tiles_held, ambassador_tiles_pending_return, traitor_held, discovery_vp_tiles_kept, parts_inventory, warp_portal_eligible, owned_minor_species, pending_artifact_key_chunks);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Player, id, score, species_id, is_ai, has_passed, disks_on_sectors, disks_on_actions, disks_on_reactions, resources, colony_ships_total, colony_ships_available, orbitals, monoliths, blueprints, reputation_track, trade_rate, extra_influence_discs, graveyard_counts, eliminated, vp_at_elimination, researched_techs_military, researched_techs_grid, researched_techs_nano, ambassador_tiles_held, ambassador_tiles_pending_return, traitor_held, discovery_vp_tiles_kept, parts_inventory, warp_portal_eligible, owned_minor_species, pending_artifact_key_chunks, home_sector, bonus_tiles, pending_wild, discovery_parts_used, mag_disc_used, shrines_placed, pending_discoveries, orbital_pending);
 
 struct UpkeepState {
     enum class Step : uint8_t {
@@ -229,7 +264,7 @@ struct State {
     NPCDifficulty ancient_difficulty = NPCDifficulty::EASY;
 
     // Discovery tile bag
-    FixedVector<DiscoveryBit, 40> discovery_bag;
+    FixedVector<DiscoveryBit, 48> discovery_bag;
     // Public knowledge of discovery tiles. `current_revealed_discovery` is set
     // before a reward-versus-VP decision; the histogram remembers discoveries
     // that have subsequently left the board. Face-down sector identities stay
@@ -293,6 +328,13 @@ struct State {
     // the cube is placed immediately.
     uint8_t minor_species_pending_track = 255;
 
+    // Galactic Events.
+    uint8_t black_hole_unit = 255;  // awaiting its die, then its placement
+    uint8_t supernova_checked = 0;  // bit per Supernova, this Cleanup
+    std::array<uint8_t, 2> pulsar_action = {1, 1};  // last used: 0 build, 1 move, 2 upgrade
+    std::array<uint8_t, 2> pulsar_user = {255, 255};
+    std::array<uint8_t, 2> pulsar_used = {0, 0};    // player bits, this round
+
     // Monotonic counter for Unit::arrival_order. Bumped whenever a unit is
     // added to unit_registry (setup, build, explore, move, warp). 0 is the
     // "uninitialised" sentinel for legacy units lacking the field.
@@ -325,6 +367,7 @@ struct State {
     }
 
     bool warped_universe = false;
+    GameOptions options;
     std::array<uint8_t, GALAXY_CELL_COUNT> layout_kinds{};
     std::array<uint8_t, GALAXY_CELL_COUNT * 6> warp_link_dest_cell{};
     std::array<uint8_t, GALAXY_CELL_COUNT * 6> warp_link_dest_dir{};
@@ -425,6 +468,12 @@ inline void to_json(nlohmann::json& j, const State& s) {
         {"minor_species_pending_track", s.minor_species_pending_track},
         {"next_arrival_order", s.next_arrival_order},
         {"warped_universe", s.warped_universe},
+        {"black_hole_unit", s.black_hole_unit},
+        {"supernova_checked", s.supernova_checked},
+        {"pulsar_action", s.pulsar_action},
+        {"pulsar_user", s.pulsar_user},
+        {"pulsar_used", s.pulsar_used},
+        {"options", s.options},
         {"layout_kinds", s.layout_kinds},
         {"warp_link_dest_cell", s.warp_link_dest_cell},
         {"warp_link_dest_dir", s.warp_link_dest_dir}
@@ -567,7 +616,7 @@ inline void from_json(const nlohmann::json& j, State& s) {
     } else {
         s.minor_species_pool.clear();
     }
-    s.minor_species_pending_track = 255;
+    s.minor_species_pending_track = j.value("minor_species_pending_track", 255);
 
     if (j.contains("next_arrival_order")) {
         j.at("next_arrival_order").get_to(s.next_arrival_order);
@@ -575,6 +624,12 @@ inline void from_json(const nlohmann::json& j, State& s) {
         s.next_arrival_order = 0;
     }
 
+    s.options = j.value("options", GameOptions{});
+    s.black_hole_unit = j.value("black_hole_unit", uint8_t{255});
+    s.supernova_checked = j.value("supernova_checked", uint8_t{0});
+    s.pulsar_action = j.value("pulsar_action", std::array<uint8_t, 2>{1, 1});
+    s.pulsar_user = j.value("pulsar_user", std::array<uint8_t, 2>{255, 255});
+    s.pulsar_used = j.value("pulsar_used", std::array<uint8_t, 2>{0, 0});
     if (j.contains("warped_universe")) {
         j.at("warped_universe").get_to(s.warped_universe);
     } else {

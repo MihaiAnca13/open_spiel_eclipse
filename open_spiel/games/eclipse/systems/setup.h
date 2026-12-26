@@ -29,9 +29,13 @@ struct SetupConfig {
     NPCDifficulty npc_difficulty = NPCDifficulty::EASY;
     std::vector<StagedPlayerConfig> staged_players;
     bool warped_universe = false;
+    GameOptions options;
+    // NPCDifficulty of the Guardians and Ancients; -1 = npc_difficulty.
+    int guardian_difficulty = -1;
+    int ancient_difficulty = -1;
 };
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(SetupConfig, players, rng_seed, npc_difficulty, staged_players, warped_universe);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SetupConfig, players, rng_seed, npc_difficulty, staged_players, warped_universe, options, guardian_difficulty, ancient_difficulty);
 
 struct SetupSnapshot {
     SetupConfig config;
@@ -50,18 +54,17 @@ void FinalizeGameSetup(State& state,
                        const std::vector<PlayerConfig>& player_choices);
 
 // Per-episode setup randomization (opt-in via game params). Draws a fresh
-// race assignment (unique alien draft, Terran as filler), NPC difficulty, and
-// warped-universe flag from ``rng`` into ``config``:
-//   - Races: the 6 alien species are drawn without replacement (each used at
-//     most once); each seat is an alien with probability ``alien_prob``,
-//     otherwise Terran. Terran fills in whatever slots remain when the alien
-//     pool is exhausted, so it may appear any number of times.
-//   - Difficulty: uniform over EASY/MEDIUM/HARD when ``randomize_difficulty``.
+// race assignment (uniform over the official factions, at most one per
+// double-sided board), AI types, variants and warped-universe flag from ``rng``:
+//   - Difficulty: uniform over EASY/MEDIUM/HARD, per AI type, when
+//     ``randomize_difficulty``.
+//   - Variants (GameOptions, AI types): all drawn when ``randomize_modules``.
 //   - Warped universe: drawn with probability ``warped_prob`` when
 //     ``randomize_warped``.
 void RandomizeSetupForEpisode(std::mt19937_64& rng, SetupConfig& config,
-                              double alien_prob, bool randomize_difficulty,
-                              bool randomize_warped, double warped_prob);
+                              bool randomize_difficulty,
+                              bool randomize_warped, double warped_prob,
+                              bool randomize_modules = false);
 SetupSnapshot CreatePreChoiceSnapshot(const SetupConfig& config);
 SetupSnapshot FinalizeSetupSnapshot(
     const SetupSnapshot& snapshot,

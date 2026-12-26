@@ -192,7 +192,8 @@ enum class ShipPartId : uint8_t {
     PLASMA_TURRET,
     SHARD_HULL,
     SOLITON_CHARGER,
-    SOLITON_MISSILE
+    SOLITON_MISSILE,
+    ION_TURRET_EXILE
 };
 
 struct ShipPart {
@@ -227,12 +228,12 @@ static const ShipPart SHIP_PART_TABLE[] = {
     { ShipPartId::PLASMA_CANNON,     "Plasma Cannon",  false, false, false, { .tech = TechBit::PLASMA_CANNON }, DieColor::ORANGE, 1, 0, 0, 0, -2, 0, 0 },
     { ShipPartId::PHASE_SHIELD,      "Phase Shield",   false, false, false, { .tech = TechBit::PHASE_SHIELD },  DieColor::NONE, 0, 0, 2, 0, -1,  0, 0 },
     { ShipPartId::TACHYON_SOURCE,    "Tachyon Source", false, false, false, { .tech = TechBit::TACHYON_SOURCE }, DieColor::NONE, 0, 0, 0, 0, 9,  0, 0 },
-    { ShipPartId::GLUON_COMPUTER,    "Gluon Computer", false, false, false, { .tech = TechBit::GLUON_COMPUTER }, DieColor::NONE, 0, 2, 0, 0, -1,  0, 0 },
+    { ShipPartId::GLUON_COMPUTER,    "Gluon Computer", false, false, false, { .tech = TechBit::GLUON_COMPUTER }, DieColor::NONE, 0, 3, 0, 0, -2, 0, 0 },
     { ShipPartId::PLASMA_MISSILE,    "Plasma Missile", false, true,  false, { .tech = TechBit::PLASMA_MISSILE }, DieColor::ORANGE, 2, 0, 0, 0, -1,  0, 0 },
 
     // Grid Tech Parts
     { ShipPartId::FUSION_SOURCE,     "Fusion Source",  false, false, false, { .tech = TechBit::FUSION_SOURCE }, DieColor::NONE, 0, 0, 0, 0, 6,  0, 0 },
-    { ShipPartId::IMPROVED_HULL,     "Improved Hull",  false, false, false, { .tech = TechBit::IMPROVED_HULL }, DieColor::NONE, 0, 0, 0, 2, 0,  -1, 0 },
+    { ShipPartId::IMPROVED_HULL,     "Improved Hull",  false, false, false, { .tech = TechBit::IMPROVED_HULL }, DieColor::NONE, 0, 0, 0, 2, 0, 0, 0 },
     { ShipPartId::POSITRON_COMPUTER, "Positron Computer", false, false, false, { .tech = TechBit::POSITRON_COMPUTER }, DieColor::NONE, 0, 2, 0, 0, -1,  0, 0 },
     { ShipPartId::GAUSS_SHIELD,      "Gauss Shield",   false, false, false, { .tech = TechBit::GAUSS_SHIELD },   DieColor::NONE, 0, 0, 1, 0, 0,  0, 0 },
     { ShipPartId::TACHYON_DRIVE,     "Tachyon Drive",  false, false, false, { .tech = TechBit::TACHYON_DRIVE },  DieColor::NONE, 0, 0, 0, 0, -3,  3, 3 },
@@ -246,17 +247,17 @@ static const ShipPart SHIP_PART_TABLE[] = {
     { ShipPartId::CONIFOLD_FIELD,    "Conifold Field", false, false, false, { .tech = TechBit::CONIFOLD_FIELD }, DieColor::NONE, 0, 0, 0, 3, -2, 0, 0 },
     { ShipPartId::FLUX_MISSILE,      "Flux Missile",   false, true,  false, { .tech = TechBit::FLUX_MISSILE },   DieColor::YELLOW, 2, 0, 0, 0, 0,  1, 0 },
     { ShipPartId::SENTIENT_HULL,     "Sentient Hull",  false, false, false, { .tech = TechBit::SENTIENT_HULL },  DieColor::NONE, 0, 1, 0, 1, 0,  0, 0 },
-    { ShipPartId::SOLITON_CANNON,    "Soliton Cannon", false, false, false, { .tech = TechBit::SOLITON_CANNON }, DieColor::BLUE,   1, 1, 0, 0, -3, 0, 0 },
+    { ShipPartId::SOLITON_CANNON,    "Soliton Cannon", false, false, false, { .tech = TechBit::SOLITON_CANNON }, DieColor::BLUE, 1, 0, 0, 0, -3, 0, 0 },
     { ShipPartId::TRANSITION_DRIVE,  "Transition Drive", false, false, false, { .tech = TechBit::TRANSITION_DRIVE }, DieColor::NONE, 0, 0, 0, 0, 0,  0, 3 },
     { ShipPartId::ZERO_POINT_SOURCE, "Zero Point Source", false, false, false, { .tech = TechBit::ZERO_POINT_SOURCE }, DieColor::NONE, 0, 0, 0, 0, 12,  0, 0 },
     { ShipPartId::RIFT_CANNON,       "Rift Cannon",    false, false, false, { .tech = TechBit::RIFT_CANNON }, DieColor::PURPLE, 1, 0, 0, 0, -2,  0, 0 },
 
     // Discovery (Ancient) Parts
     // Note: is_discovery = true for parts found on discovery tiles
-    { ShipPartId::MUON_SOURCE,       "Muon Source",    true,  false, true,  { .discovery = DiscoveryBit::MUON_SOURCE }, DieColor::NONE, 0, 0, 0, 0, 2,  0, 0 },
+    { ShipPartId::MUON_SOURCE,       "Muon Source",    true,  false, true,  { .discovery = DiscoveryBit::MUON_SOURCE }, DieColor::NONE, 0, 0, 0, 0, 2, 1, 0 },
     { ShipPartId::RIFT_CONDUCTOR,    "Rift Conductor", true,  false, false, { .discovery = DiscoveryBit::PART_RIFT_CONDUCTOR }, DieColor::PURPLE, 1, 0, 0, 1, -1,  0, 0 },
     { ShipPartId::ANTIMATTER_MISSILE, "Antimatter Missile", true, true,  false, { .discovery = DiscoveryBit::PART_ANTIMATTER_MISSILE }, DieColor::RED, 1, 0, 0, 0, 0,  0, 0 },
-    { ShipPartId::AXION_COMPUTER,    "Axion Computer", true,  false, false, { .discovery = DiscoveryBit::PART_AXION_COMPUTER }, DieColor::NONE, 0, 2, 0, 0, 0,  0, 0 },
+    { ShipPartId::AXION_COMPUTER,    "Axion Computer", true,  false, false, { .discovery = DiscoveryBit::PART_AXION_COMPUTER }, DieColor::NONE, 0, 2, 0, 0, 0, 1, 0 },
     { ShipPartId::CONFORMAL_DRIVE,   "Conformal Drive", true,  false, false, { .discovery = DiscoveryBit::PART_CONFORMAL_DRIVE }, DieColor::NONE, 0, 0, 0, 0, -2,  2, 4 },
     { ShipPartId::FLUX_SHIELD,       "Flux Shield",    true,  false, false, { .discovery = DiscoveryBit::PART_FLUX_SHIELD }, DieColor::NONE, 0, 0, 3, 0, -2,  1, 0 },
     { ShipPartId::HYPERGRID_SOURCE,  "Hypergrid Source", true,  false, false, { .discovery = DiscoveryBit::PART_HYPERGRID_SOURCE }, DieColor::NONE, 0, 0, 0, 0, 11,  0, 0 },
@@ -264,13 +265,15 @@ static const ShipPart SHIP_PART_TABLE[] = {
     { ShipPartId::ION_DISRUPTOR,     "Ion Disruptor",  true,  false, false, { .discovery = DiscoveryBit::PART_ION_DISRUPTOR }, DieColor::YELLOW, 1, 0, 0, 0, 0,  3, 0 },
     { ShipPartId::ION_MISSILE,       "Ion Missile",    true,  true,  false, { .discovery = DiscoveryBit::PART_ION_MISSILE }, DieColor::YELLOW, 3, 0, 0, 0, 0,  0, 0 },
     { ShipPartId::ION_TURRET,        "Ion Turret",     true,  false, false, { .discovery = DiscoveryBit::PART_ION_TURRET }, DieColor::YELLOW, 2, 0, 0, 0, 0,  0, 0 },
-    { ShipPartId::JUMP_DRIVE,        "Jump Drive",     true,  false, false, { .discovery = DiscoveryBit::PART_JUMP_DRIVE }, DieColor::NONE, 0, 0, 0, 0, -2,  0, 0 }, //tp to adjacent sector regardless of wormhole
+    { ShipPartId::JUMP_DRIVE,        "Jump Drive",     true,  false, false, { .discovery = DiscoveryBit::PART_JUMP_DRIVE }, DieColor::NONE, 0, 0, 0, 0, -2, 0, 1 }, //tp to adjacent sector regardless of wormhole
     { ShipPartId::MORPH_SHIELD,      "Morph Shield",   true,  false, false, { .discovery = DiscoveryBit::PART_MORPH_SHIELD }, DieColor::NONE, 0, 0, 1, 0, 0,  1, 0 }, //heals 1 per combat
     { ShipPartId::NONLINEAR_DRIVE,   "Nonlinear Drive", true,  false, false, { .discovery = DiscoveryBit::PART_NONLINEAR_DRIVE }, DieColor::NONE, 0, 0, 0, 0, 2,  0, 2 },
     { ShipPartId::PLASMA_TURRET,     "Plasma Turret",  true,  false, false, { .discovery = DiscoveryBit::PART_PLASMA_TURRET }, DieColor::ORANGE, 2, 0, 0, 0, -3,  0, 0 },
     { ShipPartId::SHARD_HULL,        "Shard Hull",     true,  false, false, { .discovery = DiscoveryBit::PART_SHARD_HULL }, DieColor::NONE, 0, 0, 0, 3, 0,  0, 0 },
     { ShipPartId::SOLITON_CHARGER,   "Soliton Charger", true,  false, false, { .discovery = DiscoveryBit::PART_SOLITON_CHARGER }, DieColor::BLUE, 1, 0, 0, 0, -1,  0, 0 },
-    { ShipPartId::SOLITON_MISSILE,   "Soliton Missile", true,  true,  false, { .discovery = DiscoveryBit::PART_SOLITON_MISSILE }, DieColor::BLUE, 1, 0, 0, 0, 0,  0, 0 }
+    { ShipPartId::SOLITON_MISSILE,   "Soliton Missile", true,  true,  false, { .discovery = DiscoveryBit::PART_SOLITON_MISSILE }, DieColor::BLUE, 1, 0, 0, 0, 0, 1, 0 },
+    // Printed on the Exiles' Orbital only; flagged discovery so nobody else can place it.
+    { ShipPartId::ION_TURRET_EXILE, "Ion Turret Exile", true, false, false, { .discovery = DiscoveryBit::NONE }, DieColor::YELLOW, 2, 0, 0, 0, -1, 0, 0 }
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(ShipPartId, {
@@ -318,6 +321,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(ShipPartId, {
     {ShipPartId::SHARD_HULL, "Shard Hull"},
     {ShipPartId::SOLITON_CHARGER, "Soliton Charger"},
     {ShipPartId::SOLITON_MISSILE, "Soliton Missile"},
+    {ShipPartId::ION_TURRET_EXILE, "Ion Turret Exile"},
 });
 
 inline std::ostream& operator<<(std::ostream& os, ShipPartId p) {
@@ -346,6 +350,10 @@ struct Blueprint {
         ShipPartId::NONE, ShipPartId::NONE, ShipPartId::NONE, ShipPartId::NONE
     };
     uint8_t capacity = 0; // Number of slots in the grid (e.g. 4 for Interceptor, 1 less for Planta)
+    bool community = false;  // modded Improved Hull / Phase Shield
+    bool muon = false;       // Muon Source, attached outside the grid
+    // Parts printed under the slots; removing a tile uncovers them again.
+    ShipPartId printed[8] = {};
 
     // Pre-printed stats outside the grid (varies by species and ship type)
     ShipStats base_stats;
@@ -355,6 +363,10 @@ struct Blueprint {
 
     void recompute() {
         total_stats = base_stats;
+        if (muon) {
+            total_stats.initiative += 1;
+            total_stats.energy_net += 2;
+        }
         for (uint8_t i = 0; i < capacity; ++i) {
             ShipPartId part_id = slots[i];
             if (part_id == ShipPartId::NONE) continue;
@@ -369,6 +381,8 @@ struct Blueprint {
             if (part.id != part_id) continue;
 
             total_stats.initiative += part.net_initiative;
+            if (community && part_id == ShipPartId::IMPROVED_HULL) total_stats.initiative -= 1;
+            if (community && part_id == ShipPartId::PHASE_SHIELD) total_stats.initiative += 1;
             total_stats.computer += part.added_computer;
             total_stats.shield += part.added_shield;
             total_stats.energy_net += part.net_energy;
@@ -390,7 +404,7 @@ struct Blueprint {
 };
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(ShipStats, initiative, computer, shield, energy_net, hull, movement, cannons, missiles);
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Blueprint, slots, capacity, base_stats, total_stats);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Blueprint, slots, capacity, community, muon, printed, base_stats, total_stats);
 
 inline void to_json(nlohmann::json& j, const TechBit& t) {
     j = static_cast<uint64_t>(t);

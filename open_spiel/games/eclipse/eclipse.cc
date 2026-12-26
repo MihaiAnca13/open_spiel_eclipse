@@ -3,6 +3,7 @@
 //
 
 #include "open_spiel/games/eclipse/eclipse.h"
+#include "open_spiel/games/eclipse/action_ids.h"
 
 #include "open_spiel/games/eclipse/observation.h"
 
@@ -12,6 +13,7 @@
 #include <stdexcept>
 
 #include "open_spiel/games/eclipse/species.h"
+#include "open_spiel/games/eclipse/warped_universe/adjacency.h"
 #include "open_spiel/games/eclipse/systems/actions/bonus.h"
 #include "open_spiel/games/eclipse/systems/actions/diplomacy.h"
 #include "open_spiel/games/eclipse/systems/actions/minor_species_diplomacy.h"
@@ -31,164 +33,6 @@ namespace open_spiel {
 namespace eclipse {
 
 namespace {
-
-constexpr Action chance_resolve = 0;
-
-// Action layout:
-//   0        = PASS  (also the no-op chance-resolve token)
-//   1        = start RESEARCH action
-//   2        = stop RESEARCH action (for multi-activation species)
-//   3-26     = standard techs (24 indices, 0-23 of TECH_TABLE)
-//   27-74    = rare techs (16 rare techs * 3 tracks = 48 indices)
-//   75-82    = BUILD (index 0-7)
-//   83       = start an EXPLORE action
-//   84 / 85  = explore: place / discard the drawn tile
-//   86-91    = explore: place with rotation 0-5
-//   92 / 93  = explore: take control / decline
-//   94 / 95  = explore: discovery reward / 2 VP
-//   96 / 97  = explore (Draco): keep drawn tile 0 / 1
-//   98 / 99  = explore (Draco): flip a second tile / proceed with one
-//   100      = explore: stop (decline remaining activations)
-//   101..325 = explore: choose zone == galaxy cell index (one id per hex)
-//   326-331  = TRADE (index into TradeConversion enum)
-//   332+     = COLONY_SHIP: cell_idx*(SLOTS*TRACKS) + slot_idx*TRACKS + track
-//             track: 0=Money, 1=Science, 2=Materials
-constexpr Action action_pass = 0;
-constexpr Action action_research = 1;
-constexpr Action action_research_stop = 2;
-constexpr Action action_research_standard_start = 3;
-constexpr Action action_research_rare_start = 27;
-constexpr Action action_build = 75;
-constexpr Action action_explore = 83;
-constexpr Action explore_place = 84;
-constexpr Action explore_discard = 85;
-constexpr Action explore_rotation_start = 86;
-constexpr Action explore_claim_yes = 92;
-constexpr Action explore_claim_no = 93;
-constexpr Action explore_discovery_reward = 94;
-constexpr Action explore_discovery_vp = 95;
-constexpr Action explore_select_tile_start = 96;
-constexpr Action explore_draw_again = 98;
-constexpr Action explore_skip_second = 99;
-constexpr Action explore_stop = 100;
-constexpr Action explore_zone_start = 101;  // + galaxy cell index (0..224)
-constexpr Action action_trade_start        = 326;
-constexpr Action action_colony_ship_start  = 332;
-constexpr int COLONY_SHIP_SLOTS_PER_CELL   = 8;
-constexpr int COLONY_SHIP_TRACKS           = POP_TRACK_COUNT;  // 3
-constexpr int COLONY_SHIP_CODES_PER_CELL   =
-    COLONY_SHIP_SLOTS_PER_CELL * COLONY_SHIP_TRACKS;
-
-constexpr Action action_influence_start = action_colony_ship_start + GALAXY_CELL_COUNT * COLONY_SHIP_CODES_PER_CELL; // 5732
-constexpr Action action_influence_stop = action_influence_start + 1; // 5733
-constexpr Action action_influence_to_cell_start = action_influence_stop + 1; // 5734
-constexpr Action action_reclaim_from_cell_start = action_influence_to_cell_start + GALAXY_CELL_COUNT; // 5959
-constexpr Action action_choose_return_track_start = action_reclaim_from_cell_start + GALAXY_CELL_COUNT; // 6184
-
-constexpr Action action_build_stop = action_choose_return_track_start + 3; // 6187
-constexpr Action action_build_choice_start = action_build_stop + 1; // 6188
-constexpr Action action_build_end = action_build_choice_start + BUILD_TYPE_COUNT * GALAXY_CELL_COUNT; // 6188 + 6*225 = 7538
-
-// Upgrade action IDs (4 ship types * 8 slots * ~30 parts = 960 choices)
-constexpr Action action_upgrade = action_build_end + 1; // 7539
-constexpr Action action_upgrade_stop = action_upgrade + 1; // 7540
-constexpr Action action_upgrade_choice_start = action_upgrade_stop + 1; // 7541
-constexpr int UPGRADE_SHIP_COUNT = 4; // INTERCEPTOR, CRUISER, DREADNOUGHT, STARBASE
-constexpr int UPGRADE_SLOTS_PER_SHIP = 8;
-constexpr int UPGRADE_PART_COUNT = 50; // Increased to support all discovery ship parts as well
-constexpr Action action_upgrade_end = action_upgrade_choice_start + UPGRADE_SHIP_COUNT * UPGRADE_SLOTS_PER_SHIP * UPGRADE_PART_COUNT; // 7541 + 960 = 8501
-constexpr int num_distinct_actions_upgrade = action_upgrade_end + 1; // 8501 + 1 = 8502
-
-// Move action IDs (128 units * 7 codes = 896 step codes, 128 warp entry codes, 225 warp destinations)
-constexpr Action action_move = num_distinct_actions_upgrade; // 8502
-constexpr Action action_move_stop = action_move + 1; // 8503
-constexpr Action action_move_choice_start = action_move_stop + 1; // 8504
-constexpr int MAX_MOVE_UNITS = 128; // unit_registry capacity
-constexpr Action action_move_warp_start = action_move_choice_start + MAX_MOVE_UNITS * MOVE_CODES_PER_UNIT; // 8504 + 896 = 9400
-constexpr Action action_move_warp_destination_start = action_move_warp_start + MAX_MOVE_UNITS; // 9400 + 128 = 9528
-constexpr Action action_upkeep_colony_done = action_move_warp_destination_start + GALAXY_CELL_COUNT; // 9753
-constexpr Action action_upkeep_pay_done = action_upkeep_colony_done + 1; // 9754
-
-// Combat action IDs (appended after upkeep).
-constexpr Action action_combat_continue = action_upkeep_pay_done + 1; // 9755
-constexpr Action action_combat_attack    = action_combat_continue + 1; // 9756
-constexpr Action action_combat_retreat_to_cell_start = action_combat_attack + 1; // 9757 (+ 225 cells)
-constexpr Action action_combat_dice_target_start =
-    action_combat_retreat_to_cell_start + GALAXY_CELL_COUNT; // 9982 (+ 128 units)
-constexpr Action action_combat_rep_select_start =
-    action_combat_dice_target_start + 128; // 10110 (+ 5 tiles)
-constexpr Action action_combat_rep_skip =
-    action_combat_rep_select_start + 5; // 10115
-constexpr Action action_combat_pop_target_start =
-    action_combat_rep_skip + 1; // 10116 (+ 16 slots)
-constexpr Action action_combat_influence_yes =
-    action_combat_pop_target_start + 16; // 10132
-constexpr Action action_combat_influence_no = action_combat_influence_yes + 1; // 10133
-constexpr Action action_combat_discovery_reward = action_combat_influence_no + 1; // 10134
-constexpr Action action_combat_discovery_vp = action_combat_discovery_reward + 1; // 10135
-
-// Ship order selection: player picks which of their tied-initiative ship types
-// fires first. 4 ShipType values (INTERCEPTOR, CRUISER, DREADNOUGHT, STARBASE).
-// This action appears during combat's select_ship_order phase.
-constexpr Action action_combat_ship_order_start = action_combat_discovery_vp + 1; // 10136
-constexpr Action action_combat_influence_to_cell_start =
-    action_combat_ship_order_start + 4; // 10140 (+ 225 cells)
-
-// ── Diplomacy action IDs (rulebook p.14-15) ──────────────────────────────────
-// Propose: one per (proposer, partner) pair, 6*6 = 36 ids.
-constexpr Action action_diplomacy_propose_start =
-    action_combat_influence_to_cell_start + GALAXY_CELL_COUNT; // 10365
-constexpr Action action_diplomacy_propose_end =
-    action_diplomacy_propose_start + MAX_PLAYERS * MAX_PLAYERS; // 10397
-
-// Each side's Pop Track pick at formation: 3 tracks x 2 sides = 6 ids.
-// Encoding: action_diplomacy_pick_track_start + side*3 + track
-//   side=0: proposer, side=1: partner
-constexpr Action action_diplomacy_pick_track_start = action_diplomacy_propose_end; // 10397
-constexpr Action action_diplomacy_pick_track_end =
-    action_diplomacy_pick_track_start + 6; // 10403
-
-// Rearrange: return tile to bag. 5 slots per side x 2 sides = 10 ids.
-// Encoding: action_diplomacy_return_start + side*5 + slot
-constexpr Action action_diplomacy_return_start = action_diplomacy_pick_track_end; // 10403
-constexpr Action action_diplomacy_return_end =
-    action_diplomacy_return_start + 10; // 10413
-
-// Swap: AMBASSADOR_OR_REP slot <-> free REP_ONLY slot. 5 source slots * 5 dest
-// slots - 5 self = 20 swaps per side x 2 sides = 40 ids.
-// Encoding: action_diplomacy_swap_start + side*20 + (src*5 + dst) where src != dst
-constexpr Action action_diplomacy_swap_start = action_diplomacy_return_end; // 10413
-constexpr Action action_diplomacy_swap_end =
-    action_diplomacy_swap_start + 40; // 10453
-
-// Accept/decline a diplomacy proposal (Fix #1: partner-accept step).
-constexpr Action action_diplomacy_accept = action_diplomacy_swap_end; // 10453
-constexpr Action action_diplomacy_decline = action_diplomacy_accept + 1; // 10454
-
-// ── Minor Species Diplomacy action IDs ─────────────────────────────────────
-// Free bonus action: form diplomatic relations with a minor species.
-// Encoding: action_minor_species_start + ms_idx (0..8)
-constexpr Action action_minor_species_start = action_diplomacy_decline + 1; // 10455
-constexpr Action action_minor_species_end =
-    action_minor_species_start + MINOR_SPECIES_COUNT; // 10464
-
-// PLACE_POP_CUBE track choice: 3 tracks (0=Money, 1=Science, 2=Materials).
-constexpr Action action_minor_species_track_start = action_minor_species_end; // 10464
-constexpr Action action_minor_species_track_end =
-    action_minor_species_track_start + POP_TRACK_COUNT; // 10467
-
-// Artifact Key resource-choice sub-action (3 ids: Materials/Science/Money).
-constexpr Action action_artifact_key_track_start = action_minor_species_track_end; // 10467
-constexpr Action action_artifact_key_track_end =
-    action_artifact_key_track_start + POP_TRACK_COUNT; // 10470
-
-// ── REACTION action IDs ─────────────────────────────────────────────────────
-// After passing, players may take 1 Activation of Upgrade, Build, or Move.
-constexpr Action action_reaction_upgrade = action_artifact_key_track_end;     // 10470
-constexpr Action action_reaction_build   = action_artifact_key_track_end + 1; // 10471
-constexpr Action action_reaction_move    = action_artifact_key_track_end + 2; // 10472
-
-constexpr int num_distinct_actions = action_reaction_move + 1; // 10473
 
 const GameType game_type{
     /*short_name=*/"eclipse",
@@ -210,9 +54,18 @@ const GameType game_type{
         {"npc_difficulty", GameParameter(std::string("Easy"))},
         {"warped_universe", GameParameter(false)},
         {"randomize_races", GameParameter(false)},
+        // Unused since the faction draft is uniform; callers still pass it.
         {"race_alien_prob", GameParameter(0.8)},
         {"randomize_npc_difficulty", GameParameter(false)},
         {"randomize_warped", GameParameter(false)},
+        // Bot variants; randomize_modules draws all of them (and the AI types).
+        {"hyperlanes", GameParameter(false)},
+        {"rift_cannon", GameParameter(true)},
+        {"community_parts", GameParameter(false)},
+        {"community_rep_mod", GameParameter(false)},
+        {"galactic_events", GameParameter(false)},
+        {"pass_turn_order", GameParameter(true)},
+        {"randomize_modules", GameParameter(false)},
         {"warped_prob", GameParameter(0.5)},
         {"species_p0", GameParameter(std::string("Terran Factions"))},
         {"species_p1", GameParameter(std::string("Terran Factions"))},
@@ -243,6 +96,10 @@ std::string PendingRandomEventToString(
       return "combat_roll";
     case EclipseState::PendingRandomEvent::reputation_draw:
       return "reputation_draw";
+    case EclipseState::PendingRandomEvent::black_hole_roll:
+      return "black_hole_roll";
+    case EclipseState::PendingRandomEvent::supernova_roll:
+      return "supernova_roll";
   }
   return "unknown";
 }
@@ -250,10 +107,44 @@ std::string PendingRandomEventToString(
 EclipseState::PendingRandomEvent PendingRandomEventFromInt(int value) {
   if (value < 0 ||
       value >
-          static_cast<int>(EclipseState::PendingRandomEvent::reputation_draw)) {
+          static_cast<int>(EclipseState::PendingRandomEvent::supernova_roll)) {
     throw std::invalid_argument("invalid pending random event");
   }
   return static_cast<EclipseState::PendingRandomEvent>(value);
+}
+
+// Community reputation mod: drawing N tiles only yields values up to N.
+int MaxReputationValueIndex(const ::State& state) {
+  return state.options.community_rep_mod
+             ? std::min<int>(4, state.combat_state.rep_draw_target)
+             : 4;
+}
+
+void GainResource(::Player& player, int resource, int amount) {
+  uint8_t& stock = resource == 0   ? player.resources.gold
+                   : resource == 1 ? player.resources.science
+                                   : player.resources.materials;
+  stock += amount;
+}
+
+// The Exiles' pre-game choice: a Money or Science cube on the home Orbital.
+std::vector<Action> OrbitalPlacements(const ::State& state, uint8_t player_id) {
+  std::vector<Action> actions;
+  const ::Player& player = state.players[player_id];
+  for (const auto& placement : legal_colony_ship_placements(state, player_id)) {
+    const HexCoord coord = index_to_hex(placement.cell);
+    const Sector& sector = state.galaxy.at(coord.q, coord.r);
+    const SectorDefinition* def = get_sector_definition(sector.sector_id);
+    if (sector.sector_id != player.home_sector || placement.slot != def->slots.size()) {
+      continue;
+    }
+    actions.push_back(action_colony_ship_start +
+                      placement.cell * COLONY_SHIP_CODES_PER_CELL +
+                      placement.slot * COLONY_SHIP_TRACKS +
+                      static_cast<int>(placement.track));
+  }
+  std::sort(actions.begin(), actions.end());
+  return actions;
 }
 
 bool HasLegalResearchChoice(const ::State& state, uint8_t player_id) {
@@ -265,7 +156,7 @@ bool HasLegalResearchChoice(const ::State& state, uint8_t player_id) {
     if (def.category == TechCategory::RARE) continue;
     if (player.has_tech(def.bit)) continue;
     if (state.get_tech_tray_count(def.bit) == 0) continue;
-    if (get_track_tile_count(player, def.category) >= 8) continue;
+    if (get_track_tile_count(player, def.category) >= kTechTrackSlots) continue;
     if (player.resources.science < calculate_research_cost(player, def, def.category)) continue;
     return true;
   }
@@ -278,7 +169,7 @@ bool HasLegalResearchChoice(const ::State& state, uint8_t player_id) {
 
     for (int track = 0; track < 3; ++track) {
       const TechCategory target_track = static_cast<TechCategory>(track);
-      if (get_track_tile_count(player, target_track) >= 8) continue;
+      if (get_track_tile_count(player, target_track) >= kTechTrackSlots) continue;
       if (player.resources.science < calculate_research_cost(player, def, target_track)) continue;
       return true;
     }
@@ -346,9 +237,158 @@ bool HasLegalUpgradeChoice(const ::State& state, uint8_t player_id) {
 
 bool HasLegalMoveChoice(const ::State& state, uint8_t player_id) {
   if (player_id >= state.players.size()) return false;
-  // Reuse legal_move_steps to check if any unit can move.
-  // A non-empty result means at least one legal move step exists.
-  return !open_spiel::eclipse::legal_move_steps(state, player_id).empty();
+  return open_spiel::eclipse::can_move_any_ship(state, player_id);
+}
+
+// ── Galactic Events ──────────────────────────────────────────────────
+
+// Where a swallowed ship may reappear: any Ring I Sector, or for the border
+// Black Hole any Sector with a Wormhole facing unexplored space.
+std::vector<Action> BlackHoleDestinations(const ::State& state, const Unit& unit) {
+  std::vector<Action> out;
+  const bool border = unit.sector_id == BLACK_HOLE_BORDER_SECTOR;
+  for (int cell = 0; cell < GALAXY_CELL_COUNT; ++cell) {
+    const HexCoord at = index_to_hex(cell);
+    if (!in_galaxy_bounds(at.q, at.r)) continue;
+    const Sector& sector = state.galaxy.at(at.q, at.r);
+    const SectorDefinition* def = get_sector_definition(sector.sector_id);
+    if (def == nullptr) continue;
+    bool fits = !border && sector.sector_id >= 100 && sector.sector_id < 200;
+    if (border && def->feature != SectorFeature::BLACK_HOLE &&
+        def->feature != SectorFeature::BLACK_HOLE_BORDER) {
+      const uint8_t mask = rotate_edge_mask(def->wormholes_mask, sector.rotation);
+      for (int d = 0; d < 6 && !fits; ++d) {
+        if (!has_edge(mask, d)) continue;
+        const AdjacencyResult next = GetAdjacency(state, at, d);
+        fits = IsExplorableSlot(state, next.to.q, next.to.r);
+      }
+    }
+    if (fits) out.push_back(action_black_hole_start + cell);
+  }
+  return out;
+}
+
+// The player's swallowed ship that is back this round, or nullptr.
+const Unit* DueBlackHoleShip(const ::State& state, uint8_t player_id) {
+  if (!state.options.galactic_events) return nullptr;
+  for (const Unit& unit : state.unit_registry) {
+    if (unit.player_id == player_id && unit.return_round == state.current_round &&
+        (unit.sector_id == BLACK_HOLE_SECTOR ||
+         unit.sector_id == BLACK_HOLE_BORDER_SECTOR) &&
+        !BlackHoleDestinations(state, unit).empty()) {
+      return &unit;
+    }
+  }
+  return nullptr;
+}
+
+// The die for the ship that just entered a Black Hole. Leaves black_hole_unit
+// set only if the ship must be placed right away.
+void ResolveBlackHoleDie(::State& state, int roll) {
+  Unit& unit = state.unit_registry[state.black_hole_unit];
+  Sector* sector = state.galaxy.FindSectorById(unit.sector_id);
+  ::Player& player = state.players[unit.player_id];
+  const bool border = get_sector_definition(unit.sector_id)->feature ==
+                      SectorFeature::BLACK_HOLE_BORDER;
+  // Its Discovery Tile goes to whoever moves in first.
+  if (sector != nullptr && sector->discovery_tile_present) {
+    // shortcut: resolved like a home discovery; offer it in place if it matters.
+    player.pending_discoveries.push_back(sector->discovery_tile);
+    sector->discovery_tile_present = false;
+    sector->discovery_tile = DiscoveryBit::NONE;
+  }
+  const uint16_t limbo = border ? BLACK_HOLE_BORDER_SECTOR : BLACK_HOLE_SECTOR;
+  const bool now = roll == 1 || roll == 6;
+  bool destroyed;
+  if (now) {
+    ++unit.damage;
+    destroyed = unit.damage >
+        player.blueprints[static_cast<size_t>(unit.type)].total_stats.hull;
+    unit.return_round = state.current_round;
+  } else {
+    unit.return_round = state.current_round + (roll <= 3 ? 1 : 2);
+    destroyed = unit.return_round > 8;
+  }
+  unit.sector_id = destroyed ? kGraveyardSectorId : limbo;
+  if (!now || destroyed || BlackHoleDestinations(state, unit).empty()) {
+    state.black_hole_unit = 255;
+  }
+  // The ship's activation is over, so no registry index is still in use.
+  if (destroyed) FlushDestroyedShips(state);
+}
+
+// Index (0 = 397, 1 = 398) of a Supernova still to be checked, or -1.
+int NextSupernova(const ::State& state) {
+  for (int i = 0; i < 2; ++i) {
+    if (!(state.supernova_checked >> i & 1) &&
+        state.galaxy.FindSectorById(397 + i) != nullptr) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+// It explodes if two dice (1s and 6s miss) plus the owner's best tech track
+// total less than the round number.
+void ResolveSupernova(::State& state, int outcome) {
+  const int index = NextSupernova(state);
+  state.supernova_checked |= 1 << index;
+  Sector* sector = state.galaxy.FindSectorById(397 + index);
+  const SectorDefinition* def = get_sector_definition(sector->sector_id);
+  int total = 0;
+  for (int die : {outcome / 6 + 1, outcome % 6 + 1}) {
+    if (die != 1 && die != 6) total += die;
+  }
+  const uint8_t owner = sector->owner_id;
+  if (owner < state.players.size()) {
+    const ::Player& p = state.players[owner];
+    total += std::max({__builtin_popcountll(p.researched_techs_military),
+                       __builtin_popcountll(p.researched_techs_grid),
+                       __builtin_popcountll(p.researched_techs_nano)});
+  }
+  if (total >= state.current_round) return;
+
+  if (owner < state.players.size()) {
+    ::Player& p = state.players[owner];
+    if (p.disks_on_sectors > 0) --p.disks_on_sectors;
+    for (size_t i = 0; i < def->slots.size(); ++i) {
+      if (!(sector->occupied_slots_mask >> i & 1)) continue;
+      // Same track choice as for bombed cubes: wild slots go to Money.
+      const PlanetType type = def->slots[i].type;
+      const int track =
+          type == PlanetType::SCIENCE || type == PlanetType::ADV_SCIENCE ? 1
+          : type == PlanetType::MATERIALS || type == PlanetType::ADV_MATERIALS ? 2
+          : 0;
+      ++p.graveyard_counts[track];
+    }
+  }
+  for (Unit& unit : state.unit_registry) {
+    if (unit.sector_id == sector->sector_id) unit.sector_id = kGraveyardSectorId;
+  }
+  FlushDestroyedShips(state);
+  sector->sector_id = 390;
+  sector->owner_id = 255;
+  sector->points = 0;
+  sector->occupied_slots_mask = 0;
+  sector->orbital_built = false;
+  sector->monolith_built = false;
+  state.galaxy.RebuildSectorCoordMap();
+}
+
+// A Pulsar offers a free 1-activation Build (0), Move (1) or Upgrade (2), not
+// the one it gave last; a new owner starts from Move again.
+bool CanUsePulsar(const ::State& state, uint8_t player_id, int pulsar, int what) {
+  const Sector* sector = state.galaxy.FindSectorById(393 + pulsar);
+  if (sector == nullptr || sector->owner_id != player_id ||
+      (state.pulsar_used[pulsar] >> player_id & 1)) {
+    return false;
+  }
+  const int last = state.pulsar_user[pulsar] == player_id
+                       ? state.pulsar_action[pulsar] : 1;
+  if (what == last) return false;
+  return what == 0   ? HasLegalBuildChoice(state, player_id)
+         : what == 1 ? HasLegalMoveChoice(state, player_id)
+                     : HasLegalUpgradeChoice(state, player_id);
 }
 
 void AppendActionPhaseBonusActions(const ::State& state, uint8_t player_id,
@@ -359,6 +399,11 @@ void AppendActionPhaseBonusActions(const ::State& state, uint8_t player_id,
   for (int c = 0; c < TRADE_CONVERSION_COUNT; ++c) {
     if (can_trade(player, static_cast<TradeConversion>(c))) {
       actions->push_back(action_trade_start + c);
+    }
+  }
+  if (player.species_id == Species::MAGELLAN && player.colony_ships_available > 0) {
+    for (int r = 0; r < POP_TRACK_COUNT; ++r) {
+      actions->push_back(action_colony_resource_start + r);
     }
   }
   for (const auto& placement : legal_colony_ship_placements(state, player_id)) {
@@ -392,13 +437,26 @@ bool IsActionPhaseBonusAction(Action action_id) {
          (action_id >= action_diplomacy_propose_start &&
           action_id < action_diplomacy_propose_end) ||
          (action_id >= action_minor_species_start &&
-          action_id < action_minor_species_end);
+          action_id < action_minor_species_end) ||
+         (action_id >= action_colony_resource_start &&
+          action_id < action_combat_reroll);
+}
+
+void FlipColonyShipForResource(::Player& player, int resource) {
+  SPIEL_CHECK_GT(player.colony_ships_available, 0);
+  --player.colony_ships_available;
+  GainResource(player, resource, 1);
 }
 
 void ApplyActionPhaseBonusAction(::State& state, uint8_t player_id,
                                  Action action_id) {
   SPIEL_CHECK_TRUE(player_id < state.players.size());
 
+  if (action_id >= action_colony_resource_start && action_id < action_combat_reroll) {
+    FlipColonyShipForResource(state.players[player_id],
+                              action_id - action_colony_resource_start);
+    return;
+  }
   if (action_id >= action_trade_start && action_id < action_colony_ship_start) {
     SPIEL_CHECK_TRUE(execute_trade(
         state, player_id,
@@ -472,7 +530,7 @@ void AppendLegalUpkeepColonyShipActions(const ::State& state, uint8_t player_id,
 
     const SectorDefinition* def = get_sector_definition(sector.sector_id);
     if (!def) continue;
-    for (uint8_t slot = 0; slot < static_cast<uint8_t>(def->slots.size());
+    for (uint8_t slot = 0; slot <= static_cast<uint8_t>(def->slots.size());
          ++slot) {
       for (uint8_t track_id = 0; track_id < POP_TRACK_COUNT; ++track_id) {
         const PopTrack track = static_cast<PopTrack>(track_id);
@@ -648,7 +706,7 @@ int EclipseGame::NumDistinctActions() const { return num_distinct_actions; }
 
 int EclipseGame::NumPlayers() const { return ParameterValue<int>("players"); }
 
-int EclipseGame::MaxGameLength() const { return 1000; }
+int EclipseGame::MaxGameLength() const { return 4000; }
 
 std::vector<int> EclipseGame::ObservationTensorShape() const {
   // Fixed size for max players (6); smaller games zero-pad the trailing seat
@@ -700,6 +758,13 @@ SetupConfig EclipseGame::InitialSetupConfig() const {
   config.npc_difficulty =
       nlohmann::json(ParameterValue<std::string>("npc_difficulty")).get<NPCDifficulty>();
   config.warped_universe = GetWarpedUniverseParam();
+  config.options = GameOptions{
+      ParameterValue<bool>("hyperlanes") && config.players == 4,
+      ParameterValue<bool>("rift_cannon"),
+      ParameterValue<bool>("community_parts"),
+      ParameterValue<bool>("community_rep_mod"),
+      ParameterValue<bool>("galactic_events"),
+      ParameterValue<bool>("pass_turn_order")};
   config.staged_players.resize(config.players);
   for (int player = 0; player < config.players; ++player) {
     config.staged_players[player].species =
@@ -729,6 +794,9 @@ Player EclipseState::CurrentPlayer() const {
   }
   if (pending_random_event_ != PendingRandomEvent::none) {
     return kChancePlayerId;
+  }
+  for (const ::Player& p : eclipse_state_.players) {
+    if (p.orbital_pending || !p.pending_discoveries.empty() || p.pending_wild > 0) return p.id;
   }
   if (eclipse_state_.upkeep_state.step != UpkeepState::Step::inactive) {
     return eclipse_state_.upkeep_state.player_id;
@@ -807,6 +875,22 @@ std::vector<Action> EclipseState::LegalActions() const {
   }
 
   const ::State& s = eclipse_state_;
+
+  // Choices owed outside the turn order come before anything else.
+  for (const ::Player& p : s.players) {
+    if (p.orbital_pending) return OrbitalPlacements(s, p.id);
+    if (!p.pending_discoveries.empty()) {
+      if (!CanTakeHomeDiscovery(s, p.id)) return {explore_discovery_vp};
+      return {explore_discovery_reward, explore_discovery_vp};
+    }
+    if (p.pending_wild > 0) {
+      return {action_wild_start, action_wild_start + 1, action_wild_start + 2};
+    }
+  }
+
+  if (s.black_hole_unit != 255) {
+    return BlackHoleDestinations(s, s.unit_registry[s.black_hole_unit]);
+  }
 
   // Diplomacy responses and Minor Species track choices must resolve before an
   // interrupted Action or Reaction resumes.
@@ -891,6 +975,11 @@ std::vector<Action> EclipseState::LegalActions() const {
     return actions;
   }
 
+  // A swallowed ship comes back before the turn's action.
+  if (const Unit* due = DueBlackHoleShip(s, current_player)) {
+    return BlackHoleDestinations(s, *due);
+  }
+
   const auto& player = eclipse_state_.players[current_player];
   const bool has_action_disk = player.available_influence_discs() > 0;
 
@@ -910,7 +999,16 @@ std::vector<Action> EclipseState::LegalActions() const {
       }
     }
   } else {
-    if (has_action_disk && player.resources.science >= 2 && HasLegalResearchChoice(s, current_player)) {
+    if (s.options.galactic_events) {
+      for (int i = 0; i < 6; ++i) {
+        if (CanUsePulsar(s, current_player, i / 3, i % 3)) {
+          actions.push_back(action_pulsar_start + i);
+        }
+      }
+    }
+    if (has_action_disk &&
+        ((player.resources.science >= 2 && HasLegalResearchChoice(s, current_player)) ||
+         can_place_any_shrine(s, current_player))) {
       actions.push_back(action_research);
     }
     if (has_action_disk && HasLegalBuildChoice(s, current_player)) {
@@ -925,7 +1023,7 @@ std::vector<Action> EclipseState::LegalActions() const {
     if (has_action_disk && HasLegalUpgradeChoice(s, current_player)) {
       actions.push_back(action_upgrade);
     }
-    if (has_action_disk) {
+    if (has_action_disk && HasLegalMoveChoice(s, current_player)) {
       actions.push_back(action_move);
     }
 
@@ -981,7 +1079,8 @@ std::vector<Action> EclipseState::ExploreLegalActions() const {
       bool has_ancients = def != nullptr && def->starting_ancients > 0;
       bool draco = s.players[es.player_id].species_id ==
                    Species::DESCENDANTS_OF_DRACO;
-      bool may_control = !has_ancients || draco;
+      bool may_control = (!has_ancients || draco) &&
+                         def != nullptr && def->takes_disc();
       if (may_control &&
           s.players[es.player_id].available_influence_discs() > 0) {
         actions.push_back(explore_claim_yes);
@@ -1044,7 +1143,7 @@ std::vector<Action> EclipseState::ResearchLegalActions() const {
     if (s.get_tech_tray_count(def.bit) == 0) continue;
 
     // Check track capacity
-    if (get_track_tile_count(player, def.category) >= 8) continue;
+    if (get_track_tile_count(player, def.category) >= kTechTrackSlots) continue;
 
     // Check affordability
     uint8_t cost = calculate_research_cost(player, def, def.category);
@@ -1070,13 +1169,26 @@ std::vector<Action> EclipseState::ResearchLegalActions() const {
       TechCategory target_track = static_cast<TechCategory>(track);
 
       // Check track capacity
-      if (get_track_tile_count(player, target_track) >= 8) continue;
+      if (get_track_tile_count(player, target_track) >= kTechTrackSlots) continue;
 
       // Check affordability
       uint8_t cost = calculate_research_cost(player, def, target_track);
       if (player.resources.science < cost) continue;
 
       actions.push_back(action_research_rare_start + rare_idx * 3 + track);
+    }
+  }
+
+  if (!rs.shrine_placed && player.species_id == Species::LYRA) {
+    for (int cell = 0; cell < GALAXY_CELL_COUNT; ++cell) {
+      for (int space = 0; space < kShrineSpaces; ++space) {
+        for (int gray = 0; gray < 2; ++gray) {
+          if (can_place_shrine(s, rs.player_id, space, gray, cell)) {
+            actions.push_back(action_shrine_start +
+                              (space * 2 + gray) * GALAXY_CELL_COUNT + cell);
+          }
+        }
+      }
     }
   }
 
@@ -1324,6 +1436,9 @@ std::vector<Action> EclipseState::UpkeepLegalActions() const {
           actions.push_back(action_trade_start + conv);
         }
       }
+      if (player.species_id == Species::MAGELLAN && player.colony_ships_available > 0) {
+        actions.push_back(action_colony_resource_start);
+      }
       AppendReclaimActions(s, us.player_id, actions);
       break;
     }
@@ -1379,6 +1494,15 @@ std::string EclipseState::ActionToString(Player player, Action action_id) const 
   }
   if (action_id == action_reaction_move) {
     return "REACTION_MOVE";
+  }
+  if (action_id >= action_pulsar_start && action_id < action_black_hole_start) {
+    const int i = action_id - action_pulsar_start;
+    static const char* const kWhat[] = {"BUILD", "MOVE", "UPGRADE"};
+    return "PULSAR_" + std::to_string(393 + i / 3) + "_" + kWhat[i % 3];
+  }
+  if (action_id >= action_black_hole_start && action_id < action_black_hole_end) {
+    const HexCoord at = index_to_hex(action_id - action_black_hole_start);
+    return "BLACK_HOLE_RETURN_" + std::to_string(at.q) + "_" + std::to_string(at.r);
   }
   if (action_id == action_pass) {
     return "PASS";
@@ -1645,6 +1769,22 @@ std::string EclipseState::ActionToString(Player player, Action action_id) const 
     static const char* kTrackNames[3] = {"MONEY", "SCIENCE", "MATERIALS"};
     return std::string("ARTIFACT_KEY_") + kTrackNames[action_id - action_artifact_key_track_start];
   }
+  static const char* kResourceNames[3] = {"MONEY", "SCIENCE", "MATERIALS"};
+  if (action_id >= action_wild_start && action_id < action_colony_resource_start) {
+    return std::string("GAIN_3_") + kResourceNames[action_id - action_wild_start];
+  }
+  if (action_id >= action_colony_resource_start && action_id < action_combat_reroll) {
+    return std::string("COLONY_SHIP_FOR_") +
+           kResourceNames[action_id - action_colony_resource_start];
+  }
+  if (action_id == action_combat_reroll) return "COMBAT_REROLL_DIE";
+  if (action_id == action_combat_keep_die) return "COMBAT_KEEP_DIE";
+  if (action_id >= action_shrine_start && action_id < action_shrine_end) {
+    const int code = action_id - action_shrine_start;
+    return "SHRINE_" + std::to_string(code / (2 * GALAXY_CELL_COUNT)) +
+           ((code / GALAXY_CELL_COUNT) % 2 ? "_GRAY" : "") + "_CELL_" +
+           std::to_string(code % GALAXY_CELL_COUNT);
+  }
   return "UNKNOWN_ACTION(" + std::to_string(action_id) + ")";
 }
 
@@ -1712,10 +1852,24 @@ ActionsAndProbs EclipseState::ChanceOutcomes() const {
     int count = __builtin_popcount(bag);
     double prob = 1.0 / static_cast<double>(count);
     ActionsAndProbs outcomes;
-    for (int bit = 0; bit < 22; ++bit) {
+    for (int bit = 0; bit < 32; ++bit) {
       if (bag & (1u << bit)) {
         outcomes.push_back({static_cast<Action>(bit), prob});
       }
+    }
+    return outcomes;
+  }
+  if (pending_random_event_ == PendingRandomEvent::black_hole_roll) {
+    ActionsAndProbs outcomes;
+    for (int face = 1; face <= 6; ++face) {
+      outcomes.push_back({static_cast<Action>(face), 1.0 / 6.0});
+    }
+    return outcomes;
+  }
+  if (pending_random_event_ == PendingRandomEvent::supernova_roll) {
+    ActionsAndProbs outcomes;
+    for (int i = 0; i < 36; ++i) {
+      outcomes.push_back({static_cast<Action>(i), 1.0 / 36.0});
     }
     return outcomes;
   }
@@ -1735,7 +1889,7 @@ ActionsAndProbs EclipseState::ChanceOutcomes() const {
     int total = 0;
     for (size_t i = 0; i < bag.size(); ++i) {
       const int v = static_cast<int>(bag[i]);
-      if (v >= 0 && v < 4) {
+      if (v >= 0 && v < MaxReputationValueIndex(eclipse_state_)) {
         ++counts[v];
         ++total;
       }
@@ -1850,12 +2004,14 @@ void EclipseState::ResolveChanceEvent(Action action_id) {
       SetupConfig cfg = setup_config_;
       if (eclipse_game_->GetRandomizeRacesParam() ||
           eclipse_game_->GetRandomizeNpcDifficultyParam() ||
-          eclipse_game_->GetRandomizeWarpedParam()) {
+          eclipse_game_->GetRandomizeWarpedParam() ||
+          eclipse_game_->GetRandomizeModulesParam()) {
         RandomizeSetupForEpisode(
-            eclipse_game_->rng(), cfg, eclipse_game_->GetRaceAlienProbParam(),
+            eclipse_game_->rng(), cfg,
             eclipse_game_->GetRandomizeNpcDifficultyParam(),
             eclipse_game_->GetRandomizeWarpedParam(),
-            eclipse_game_->GetWarpedProbParam());
+            eclipse_game_->GetWarpedProbParam(),
+            eclipse_game_->GetRandomizeModulesParam());
         setup_config_ = cfg;
       }
       eclipse_state_ = InitializeDeterministicSetupState(cfg);
@@ -1890,7 +2046,12 @@ void EclipseState::ResolveChanceEvent(Action action_id) {
       // action_id is the drawn tile value enum (0-3), or chance_resolve if the
       // bag was empty.
       CombatState& cs = eclipse_state_.combat_state;
-      if (eclipse_state_.reputation_tiles.empty()) {
+      const bool none_eligible = std::none_of(
+          eclipse_state_.reputation_tiles.begin(), eclipse_state_.reputation_tiles.end(),
+          [&](ReputationTiles tile) {
+            return static_cast<int>(tile) < MaxReputationValueIndex(eclipse_state_);
+          });
+      if (none_eligible) {
         // Bag exhausted: stop drawing for this participant so the state machine
         // proceeds to selection (or to the next participant if nothing drawn).
         cs.rep_draw_target = cs.drawn_tiles_size;
@@ -1901,6 +2062,12 @@ void EclipseState::ResolveChanceEvent(Action action_id) {
                             static_cast<ReputationTiles>(action_id));
       return;
     }
+    case PendingRandomEvent::black_hole_roll:
+      ResolveBlackHoleDie(eclipse_state_, static_cast<int>(action_id));
+      return;
+    case PendingRandomEvent::supernova_roll:
+      ResolveSupernova(eclipse_state_, static_cast<int>(action_id));
+      return;
     case PendingRandomEvent::none:
       SpielFatalError("no pending random event to resolve");
   }
@@ -1981,6 +2148,14 @@ void EclipseState::ApplyResearchSubAction(Action action_id) {
     s.research_state.phase = ::ResearchState::Phase::inactive;
     s.research_state.player_id = 255;
     s.research_state.activations_remaining = 0;
+    return;
+  }
+
+  if (action_id >= action_shrine_start && action_id < action_shrine_end) {
+    const int code = action_id - action_shrine_start;
+    s.research_state.shrine_placed = true;
+    place_shrine(s, player, code / (2 * GALAXY_CELL_COUNT),
+                 (code / GALAXY_CELL_COUNT) % 2, code % GALAXY_CELL_COUNT);
     return;
   }
 
@@ -2205,6 +2380,10 @@ void EclipseState::BeginUpkeep() {
 void EclipseState::BeginCleanup() {
   eclipse_state_.current_phase = RoundPhase::CLEANUP;
   eclipse_state_.upkeep_state = UpkeepState{};
+  if (NextSupernova(eclipse_state_) >= 0) {
+    pending_random_event_ = PendingRandomEvent::supernova_roll;
+    return;  // resumes here once every Supernova is rolled
+  }
   for (auto& player : eclipse_state_.players) {
     player.disks_on_actions = 0;
     player.disks_on_reactions = 0;
@@ -2230,8 +2409,22 @@ void EclipseState::FinishCleanup() {
     player.has_passed = false;
     player.colony_ships_available = player.colony_ships_total;
   }
+  eclipse_state_.supernova_checked = 0;
+  eclipse_state_.pulsar_used = {0, 0};
 
   uint8_t next_start = 255;
+  if (eclipse_state_.options.pass_turn_order) {
+    // Passing order; eliminated players (who never pass) keep a seat at the end.
+    uint8_t order[MAX_PLAYERS];
+    int n = 0;
+    for (uint8_t player_id : eclipse_state_.pass_order) order[n++] = player_id;
+    for (int i = 0; i < NumPlayers(); ++i) {
+      const uint8_t player_id = eclipse_state_.turn_order[i];
+      if (std::find(order, order + n, player_id) == order + n) order[n++] = player_id;
+    }
+    std::copy(order, order + n, eclipse_state_.turn_order);
+    eclipse_state_.pass_order.clear();
+  }
   for (uint8_t player_id : eclipse_state_.pass_order) {
     if (player_id < eclipse_state_.players.size() &&
         !eclipse_state_.players[player_id].eliminated) {
@@ -2300,7 +2493,9 @@ void EclipseState::AdvanceUpkeepState() {
         return;
       }
       bool has_option = can_trade(player, TradeConversion::SCIENCE_TO_GOLD) ||
-                        can_trade(player, TradeConversion::MATERIALS_TO_GOLD);
+                        can_trade(player, TradeConversion::MATERIALS_TO_GOLD) ||
+                        (player.species_id == Species::MAGELLAN &&
+                         player.colony_ships_available > 0);
       if (!has_option) {
         has_option = HasReclaimableSector(eclipse_state_, player_id);
       }
@@ -2378,16 +2573,12 @@ void EclipseState::DriveCombat() {
     const bool volley_active = cs.pending_target_group_player != kNoPlayer &&
                                cs.pending_die_index < cs.pending_die_count;
     // A queued die still needs rolling -> arm a chance node (one per die).
-    if (volley_active &&
-        cs.pending_die_values[cs.pending_die_index] == 0) {
+    if (volley_active && NextUnrolledDie(cs) < cs.pending_die_count) {
       pending_random_event_ = PendingRandomEvent::combat_roll;
       return;
     }
-    // A rolled die is awaiting the firing player's target choice.
-    if (volley_active &&
-        cs.pending_die_values[cs.pending_die_index] != 0) {
-      return;
-    }
+    // A rolled die is awaiting the firing player's decision.
+    if (volley_active) return;
     // A reputation tile still needs drawing -> arm a chance node (one per tile).
     if (cs.phase == CombatState::Phase::select_reputation_tile &&
         cs.tile_select_player != kNoPlayer &&
@@ -2459,6 +2650,8 @@ std::vector<Action> EclipseState::CombatLegalActions() const {
   const CombatState& cs = s.combat_state;
   if (cs.phase == CombatState::Phase::inactive) return actions;
 
+  if (LyraMayReroll(s)) return {action_combat_reroll, action_combat_keep_die};
+
   // A rolled die awaiting the firing player's target choice. Legal targets are
   // the enemy ships in the active pair (the player may assign to any of them;
   // hits are resolved on application).
@@ -2467,7 +2660,12 @@ std::vector<Action> EclipseState::CombatLegalActions() const {
       cs.pending_die_values[cs.pending_die_index] != 0) {
     const uint8_t attacker = cs.pending_target_group_player;
     for (size_t i = 0; i < s.unit_registry.size() && i < 128; ++i) {
-      if (IsLegalDieTarget(s, attacker, i)) {
+      const uint8_t die = cs.pending_die_index;
+      if (IsLegalDieTarget(s, attacker, i) &&
+          DieHitsTarget(s, attacker, cs.pending_target_group_type,
+                        cs.pending_die_values[die],
+                        static_cast<DieColor>(cs.pending_die_colors[die]),
+                        s.unit_registry[i])) {
         actions.push_back(action_combat_dice_target_start +
                           static_cast<Action>(i));
       }
@@ -2564,6 +2762,15 @@ std::vector<Action> EclipseState::CombatLegalActions() const {
 void EclipseState::ApplyCombatSubAction(Action action_id) {
   ::State& s = eclipse_state_;
   CombatState& cs = s.combat_state;
+
+  if (action_id == action_combat_reroll) {
+    RerollMissedDie(s);
+    return;
+  }
+  if (action_id == action_combat_keep_die) {
+    KeepMissedDie(s);
+    return;
+  }
 
   // Firing player assigns the rolled die awaiting a target. Volley completion
   // (advancing the initiative cursor and phase) is handled inside the combat
@@ -2725,16 +2932,20 @@ void EclipseState::ApplyCombatSubAction(Action action_id) {
         if (last_rep_slot >= 0) {
           p.reputation_track[last_rep_slot].rep_value = cs.drawn_tiles[idx];
         } else {
-          // All rep-capable slots occupied; force-evict the highest-index
-          // rep tile to make room. Return the evicted tile to the bag.
-          for (size_t i = p.reputation_track.size(); i > 0; --i) {
-            const size_t slot_idx = i - 1;
-            if (!p.reputation_track[slot_idx].holds_ambassador &&
-                p.reputation_track[slot_idx].kind != ReputationSlotKind::AMBASSADOR_ONLY) {
-              s.reputation_tiles.push_back(p.reputation_track[slot_idx].rep_value);
-              p.reputation_track[slot_idx].rep_value = cs.drawn_tiles[idx];
-              break;
+          // Full track: the new tile replaces the lowest one only if it is higher.
+          ReputationSlot* lowest = nullptr;
+          for (ReputationSlot& slot : p.reputation_track) {
+            if (!slot.holds_ambassador &&
+                slot.kind != ReputationSlotKind::AMBASSADOR_ONLY &&
+                (lowest == nullptr || slot.rep_value < lowest->rep_value)) {
+              lowest = &slot;
             }
+          }
+          if (lowest != nullptr && lowest->rep_value < cs.drawn_tiles[idx]) {
+            s.reputation_tiles.push_back(lowest->rep_value);
+            lowest->rep_value = cs.drawn_tiles[idx];
+          } else {
+            keep_tile = false;
           }
         }
       }
@@ -2744,6 +2955,9 @@ void EclipseState::ApplyCombatSubAction(Action action_id) {
       for (uint8_t i = 0; i < cs.drawn_tiles_size; ++i) {
         if (keep_tile && i == idx) continue;
         s.reputation_tiles.push_back(cs.drawn_tiles[i]);
+      }
+      if (s.players[player].species_id == Species::RHO_INDI) {
+        s.players[player].resources.gold += cs.drawn_tiles_size - 1;
       }
       cs.drawn_tiles_size = 0;
       cs.rep_draw_target = 0;
@@ -2822,6 +3036,11 @@ void EclipseState::ApplyUpkeepAction(Action action_id) {
   }
 
   if (us.step == UpkeepState::Step::bankruptcy) {
+    if (action_id == action_colony_resource_start) {
+      FlipColonyShipForResource(player, 0);
+      AdvanceUpkeepState();
+      return;
+    }
     if (action_id == action_upkeep_pay_done) {
       player.resources.gold = static_cast<uint8_t>(
           static_cast<int>(player.resources.gold) + PlayerIncome(player) -
@@ -2886,6 +3105,24 @@ void EclipseState::ApplyUpkeepAction(Action action_id) {
 }
 
 void EclipseState::DoApplyAction(Action action_id) {
+  ApplyActionImpl(action_id);
+  // Not during Combat: dice refer to units by index.
+  if (eclipse_state_.current_phase != RoundPhase::COMBAT) {
+    SyncExileOrbitals(eclipse_state_);
+  }
+}
+
+void EclipseState::ApplyActionImpl(Action action_id) {
+  // A Pulsar forgets its last action once control is lost, even if retaken.
+  for (int i = 0; i < 2; ++i) {
+    const uint8_t user = eclipse_state_.pulsar_user[i];
+    if (user == 255) continue;
+    const Sector* sector = eclipse_state_.galaxy.FindSectorById(393 + i);
+    if (sector == nullptr || sector->owner_id != user) {
+      eclipse_state_.pulsar_user[i] = 255;
+    }
+  }
+
   if (pending_random_event_ != PendingRandomEvent::none) {
     const PendingRandomEvent event = pending_random_event_;
     ResolveChanceEvent(action_id);
@@ -2903,11 +3140,60 @@ void EclipseState::DoApplyAction(Action action_id) {
       // decision, or finish combat.
       pending_random_event_ = PendingRandomEvent::none;
       DriveCombat();
+    } else if (event == PendingRandomEvent::supernova_roll) {
+      pending_random_event_ = PendingRandomEvent::none;
+      BeginCleanup();
+    } else if (event == PendingRandomEvent::black_hole_roll) {
+      pending_random_event_ = PendingRandomEvent::none;
+      if (eclipse_state_.black_hole_unit == 255 &&
+          eclipse_state_.move_state.phase == ::MoveState::Phase::inactive) {
+        AdvanceTurn();
+      }
+    }
+    return;
+  }
+
+  for (::Player& p : eclipse_state_.players) {
+    if (p.orbital_pending) {
+      ApplyActionPhaseBonusAction(eclipse_state_, p.id, action_id);
+      p.orbital_pending = false;
+      return;
+    }
+    if (!p.pending_discoveries.empty()) {
+      TakeHomeDiscovery(eclipse_state_, p.id, action_id == explore_discovery_reward);
+      return;
+    }
+  }
+  if (action_id >= action_wild_start && action_id < action_colony_resource_start) {
+    for (::Player& p : eclipse_state_.players) {
+      if (p.pending_wild > 0) {
+        --p.pending_wild;
+        GainResource(p, action_id - action_wild_start, 3);
+        break;
+      }
     }
     return;
   }
 
   const uint8_t current_player = eclipse_state_.current_player;
+  if (action_id >= action_black_hole_start && action_id < action_black_hole_end) {
+    const bool immediate = eclipse_state_.black_hole_unit != 255;
+    const uint8_t index = immediate
+        ? eclipse_state_.black_hole_unit
+        : static_cast<uint8_t>(DueBlackHoleShip(eclipse_state_, current_player) -
+                               &eclipse_state_.unit_registry[0]);
+    Unit& unit = eclipse_state_.unit_registry[index];
+    const HexCoord at = index_to_hex(action_id - action_black_hole_start);
+    unit.sector_id = eclipse_state_.galaxy.at(at.q, at.r).sector_id;
+    unit.arrival_order = eclipse_state_.AllocateArrivalOrder();
+    unit.return_round = 0;
+    eclipse_state_.black_hole_unit = 255;
+    if (immediate &&
+        eclipse_state_.move_state.phase == ::MoveState::Phase::inactive) {
+      AdvanceTurn();
+    }
+    return;
+  }
   if (eclipse_state_.current_phase == RoundPhase::ACTION &&
       IsActionPhaseBonusAction(action_id)) {
     ApplyActionPhaseBonusAction(eclipse_state_, current_player, action_id);
@@ -2993,6 +3279,10 @@ void EclipseState::DoApplyAction(Action action_id) {
   // until all activations are done (phase returns to inactive).
   if (eclipse_state_.move_state.phase != ::MoveState::Phase::inactive) {
     ApplyMoveSubAction(action_id);
+    if (eclipse_state_.black_hole_unit != 255) {
+      pending_random_event_ = PendingRandomEvent::black_hole_roll;
+      return;
+    }
     if (eclipse_state_.move_state.phase != ::MoveState::Phase::inactive) {
       return;
     }
@@ -3051,6 +3341,25 @@ void EclipseState::DoApplyAction(Action action_id) {
         return;
       }
     }
+  } else if (action_id >= action_pulsar_start &&
+             action_id < action_black_hole_start) {
+    const int pulsar = (action_id - action_pulsar_start) / 3;
+    const int what = (action_id - action_pulsar_start) % 3;
+    eclipse_state_.pulsar_used[pulsar] |= 1 << current_player;
+    eclipse_state_.pulsar_user[pulsar] = current_player;
+    eclipse_state_.pulsar_action[pulsar] = what;
+    if (what == 0 && begin_build(eclipse_state_, current_player)) {
+      eclipse_state_.build_state.activations_remaining = 1;
+    } else if (what == 1 && begin_move(eclipse_state_, current_player)) {
+      eclipse_state_.move_state.activations_remaining = 1;
+    } else if (what == 2 && begin_upgrade(eclipse_state_, current_player)) {
+      eclipse_state_.upgrade_state.activations_remaining = 1;
+    }
+    if (eclipse_state_.build_state.phase != ::BuildState::Phase::inactive ||
+        eclipse_state_.move_state.phase != ::MoveState::Phase::inactive ||
+        eclipse_state_.upgrade_state.phase != ::UpgradeState::Phase::inactive) {
+      return;
+    }
   } else if (action_id == action_pass) {
     if (current_player < eclipse_state_.players.size()) {
       ::Player& player = eclipse_state_.players[current_player];
@@ -3078,10 +3387,13 @@ void EclipseState::DoApplyAction(Action action_id) {
   } else if (action_id == action_research) {
     if (current_player < eclipse_state_.players.size()) {
       const auto& player = eclipse_state_.players[current_player];
-      if (player.available_influence_discs() > 0 && player.resources.science >= 2) {
+      if (player.available_influence_discs() > 0 &&
+          (player.resources.science >= 2 ||
+           can_place_any_shrine(eclipse_state_, current_player))) {
         // Start research action
         eclipse_state_.research_state.phase = ::ResearchState::Phase::choose_tech;
         eclipse_state_.research_state.player_id = current_player;
+        eclipse_state_.research_state.shrine_placed = false;
         // Get number of research activations from species
         const SpeciesData& species_data = SPECIES_TABLE[static_cast<size_t>(player.species_id)];
         eclipse_state_.research_state.activations_remaining = species_data.activations.research;
@@ -3133,21 +3445,6 @@ void EclipseState::DoApplyAction(Action action_id) {
       const auto& player = eclipse_state_.players[current_player];
       if (player.available_influence_discs() > 0) {
         begin_move(eclipse_state_, current_player);
-        // The disc is spent for TAKING the Action, not for the Action turning
-        // out to be useful -- which is also the rule. Charging only when
-        // begin_move started left MOVE free whenever nothing could move, and a
-        // free action that changes nothing and does not end the turn can be
-        // repeated for ever: a deterministic policy rating MOVE above PASS
-        // never passes, so the round never ends. At update 200, 95% of greedy
-        // self-play games hit the 1,000-move cap without finishing. Sampling
-        // hid it completely (a stochastic policy eventually picks PASS), so
-        // every training metric read normal_end=1.00 throughout.
-        //
-        // Keeping MOVE legal but priced preserves the documented use of it --
-        // completing immediately to hand the turn to a passed player, see
-        // ReactionTurnAndBonusActionTest -- while making it self-limiting:
-        // discs run out, has_action_disk goes false, and PASS is all that is
-        // left.
         ++eclipse_state_.players[current_player].disks_on_actions;
         if (eclipse_state_.move_state.phase != ::MoveState::Phase::inactive) {
           return;

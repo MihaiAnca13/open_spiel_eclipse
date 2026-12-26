@@ -45,40 +45,44 @@ namespace open_spiel::eclipse
         const Blueprint& current_bp = player.blueprints[bp_idx];
         if (slot_idx >= current_bp.capacity) return false;
 
-        // Reject no-op assignments (also keeps free removals from looping forever)
-        if (current_bp.slots[slot_idx] == part_id) return false;
+        // The Muon Source takes no slot: it is addressed as slot 0 and stays.
+        if (part_id == ShipPartId::MUON_SOURCE) {
+            const auto& inventory = player.parts_inventory;
+            return slot_idx == 0 && !current_bp.muon &&
+                   (is_free_immediate ||
+                    std::find(inventory.begin(), inventory.end(), part_id) != inventory.end());
+        }
 
-        // Extract required data if shifting structural items into empty or existing spaces
+        // Removal uncovers the printed part.
+        const ShipPartId restored = current_bp.printed[slot_idx];
+        const ShipPartId placed = part_id == ShipPartId::NONE ? restored : part_id;
+        // Reject no-op assignments (also keeps free removals from looping forever)
+        if (current_bp.slots[slot_idx] == placed) return false;
+
+        const auto part_of = [](ShipPartId id) {
+            return id == ShipPartId::NONE ? nullptr : &SHIP_PART_TABLE[static_cast<size_t>(id) - 1];
+        };
         if (part_id == ShipPartId::NONE)
         {
-            // Validating clear/removal configuration changes safely.
-            // Check structural invariant rule: Mobile units must retain at least 1 engine drive to move.
+            // Mobile units must retain at least 1 engine drive to move.
             if (ship_type != ShipType::STARBASE)
             {
                 int drive_count = 0;
                 for (uint8_t i = 0; i < current_bp.capacity; ++i)
                 {
-                    if (i == slot_idx) continue; // Assume removal target is omitted
-                    ShipPartId existing_id = current_bp.slots[i];
-                    if (existing_id != ShipPartId::NONE)
-                    {
-                        const ShipPart& existing_part = SHIP_PART_TABLE[static_cast<size_t>(existing_id) - 1];
-                        if (existing_part.added_movement > 0) ++drive_count;
-                    }
+                    const ShipPart* existing =
+                        part_of(i == slot_idx ? restored : current_bp.slots[i]);
+                    if (existing != nullptr && existing->added_movement > 0) ++drive_count;
                 }
                 if (drive_count == 0) return false; // Thwarting engine-less mobile layouts
             }
 
-            // Removing a part (e.g. an energy source) must keep the grid energy-positive.
-            // Blueprint::total_stats is freshly recomputed after every mutation, and all
-            // stats are linear sums, so the post-removal energy is the delta of the
-            // removed part (no Blueprint copy + full recompute needed).
-            const ShipPartId removed_id = current_bp.slots[slot_idx];
-            if (removed_id == ShipPartId::NONE) return false; // no-op, guarded above
-            const ShipPart& removed_part = SHIP_PART_TABLE[static_cast<size_t>(removed_id) - 1];
-            const int32_t new_energy =
-                current_bp.total_stats.energy_net - removed_part.net_energy;
-            return new_energy >= 0;
+            // Removing a part must keep the grid energy-positive (stats are linear).
+            const ShipPart* removed = part_of(current_bp.slots[slot_idx]);
+            const ShipPart* back = part_of(restored);
+            return current_bp.total_stats.energy_net -
+                       (removed ? removed->net_energy : 0) +
+                       (back ? back->net_energy : 0) >= 0;
         }
 
         // Table index verification bounds guard
@@ -184,7 +188,12 @@ namespace open_spiel::eclipse
         Blueprint& target_bp = player.blueprints[bp_idx];
 
         // Apply grid change mutation cleanly
-        target_bp.slots[slot_idx] = part_id;
+        if (part_id == ShipPartId::MUON_SOURCE) {
+            target_bp.muon = true;
+        } else {
+            target_bp.slots[slot_idx] =
+                part_id == ShipPartId::NONE ? target_bp.printed[slot_idx] : part_id;
+        }
         target_bp.recompute();
 
         // If the newly placed part is a discovery part, we must remove it from the player's personal inventory.

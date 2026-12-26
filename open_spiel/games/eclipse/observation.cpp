@@ -1070,7 +1070,7 @@ void WriteObservationTensor(const ::State& state, int player, int num_players,
         if (p >= battle.participant_count) continue;
         Frac(values, e + 3 + p * 2,
              static_cast<float>(RelSeatOrNpc(battle.participant_ids[p], player, num_players)), kRelSeatWidth - 1);
-        Frac(values, e + 4 + p * 2, static_cast<float>(battle.latest_arrival[p]),
+        Frac(values, e + 4 + p * 2, static_cast<float>(battle.entry_order[p]),
              static_cast<float>(std::max<uint32_t>(state.next_arrival_order, 1u)));
       }
     }

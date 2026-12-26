@@ -107,6 +107,8 @@ namespace open_spiel::eclipse
     // Initializes a multi-activation move cycle from species traits and techs.
     // Stays inactive (returns false) when the player has no legal move at all.
     bool begin_move(::State& state, uint8_t player_id);
+    // Whether a new Move action would have a ship to move.
+    bool can_move_any_ship(const ::State& state, uint8_t player_id);
 } // namespace open_spiel::eclipse
 
 #endif // ECLIPSE_MOVE_H

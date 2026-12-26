@@ -123,7 +123,8 @@ namespace open_spiel::eclipse
     uint8_t find_free_ambassador_slot(const ::Player& player) {
         for (size_t i = 0; i < player.reputation_track.size(); ++i) {
             const ReputationSlot& s = player.reputation_track[i];
-            if (!s.holds_ambassador && slot_kind_holds_ambassador(s.kind)) {
+            if (!s.holds_ambassador && slot_kind_holds_ambassador(s.kind) &&
+                s.rep_value == ReputationTiles::NONE) {
                 return static_cast<uint8_t>(i);
             }
         }
@@ -146,25 +147,24 @@ namespace open_spiel::eclipse
     }
 
     namespace {
-        // Lossless: move a Reputation tile out of a slot that could hold an
-        // Ambassador into a free REP_ONLY slot. Keeps the tile and its VP.
+        // Lossless: move a Reputation tile (the cheapest first) out of a slot that
+        // could hold an Ambassador into a free REP_ONLY slot. Keeps tile and VP.
         bool try_swap_rep_out_of_ambassador_slot(::Player& player) {
-            for (size_t src = 0; src < player.reputation_track.size(); ++src) {
-                ReputationSlot& from = player.reputation_track[src];
-                if (from.kind != ReputationSlotKind::AMBASSADOR_OR_REP) continue;
-                if (from.holds_ambassador) continue;
-                if (from.rep_value == ReputationTiles::NONE) continue;
-                for (size_t dst = 0; dst < player.reputation_track.size(); ++dst) {
-                    if (src == dst) continue;
-                    ReputationSlot& to = player.reputation_track[dst];
-                    if (to.kind != ReputationSlotKind::REP_ONLY) continue;
-                    if (to.holds_ambassador) continue;
-                    if (to.rep_value != ReputationTiles::NONE) continue;
-                    std::swap(from.rep_value, to.rep_value);
-                    return true;
+            ReputationSlot* from = nullptr;
+            ReputationSlot* to = nullptr;
+            for (ReputationSlot& slot : player.reputation_track) {
+                if (slot.holds_ambassador) continue;
+                if (slot.kind == ReputationSlotKind::REP_ONLY) {
+                    if (slot.rep_value == ReputationTiles::NONE) to = &slot;
+                } else if (slot.kind == ReputationSlotKind::AMBASSADOR_OR_REP &&
+                           slot.rep_value != ReputationTiles::NONE &&
+                           (from == nullptr || slot.rep_value < from->rep_value)) {
+                    from = &slot;
                 }
             }
-            return false;
+            if (from == nullptr || to == nullptr) return false;
+            std::swap(from->rep_value, to->rep_value);
+            return true;
         }
 
         // Lossy fallback: give up the CHEAPEST Reputation tile, so the forced
@@ -196,30 +196,22 @@ namespace open_spiel::eclipse
     }  // namespace
 
     bool auto_free_ambassador_slot(::State& state, uint8_t player_id) {
-        // Rearranging the Reputation Track to fit an incoming Ambassador is
-        // bookkeeping, not a strategic choice, so resolve it here instead of
-        // asking. The old choose_rearrange phase handed the turn to the other
-        // side after each return and only bailed out when NEITHER side had an
-        // option left, so it could hand play to a side with nothing to do and
-        // produce a decision node with zero legal actions.
-        //
-        // "Fits best" = keep every tile if possible (swap), and only when that
-        // fails give up the cheapest one.
+        // As the bot (GamestateHelper._relation_slot): Reputation tiles first move
+        // to free REP_ONLY slots; only a full track returns its lowest tile to the
+        // bag, and a mixed slot then refills the slot it left.
         if (player_id >= state.players.size()) return false;
         ::Player& player = state.players[player_id];
-        for (int guard = 0; guard < 8; ++guard) {
-            if (has_free_ambassador_slot(player)) return true;
-            if (try_swap_rep_out_of_ambassador_slot(player)) continue;
-            if (try_return_cheapest_rep_tile(state, player)) continue;
-            break;
-        }
+        if (!has_freeable_ambassador_slot(player)) return false;
+        while (try_swap_rep_out_of_ambassador_slot(player)) {}
+        if (has_free_ambassador_slot(player)) return true;
+        try_return_cheapest_rep_tile(state, player);
+        try_swap_rep_out_of_ambassador_slot(player);
         return has_free_ambassador_slot(player);
     }
 
     bool has_freeable_ambassador_slot(const ::Player& player) {
-        if (has_free_ambassador_slot(player)) return true;
-        for (size_t i = 0; i < player.reputation_track.size(); ++i) {
-            if (slot_is_returnable(player.reputation_track[i])) return true;
+        for (const ReputationSlot& slot : player.reputation_track) {
+            if (!slot.holds_ambassador && slot_kind_holds_ambassador(slot.kind)) return true;
         }
         return false;
     }

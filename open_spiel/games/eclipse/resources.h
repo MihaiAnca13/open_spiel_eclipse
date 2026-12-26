@@ -23,7 +23,16 @@ enum class Species : uint8_t {
     DESCENDANTS_OF_DRACO = 3,
     MECHANEMA = 4,
     ORION_HEGEMONY = 5,
-    TERRAN_FACTIONS = 6
+    TERRAN_FACTIONS = 6,  // Terran Directorate
+    TERRAN_ALLIANCE = 7,
+    TERRAN_CONGLOMERATE = 8,
+    TERRAN_FEDERATION = 9,
+    TERRAN_REPUBLIC = 10,
+    TERRAN_UNION = 11,
+    MAGELLAN = 12,
+    LYRA = 13,
+    EXILES = 14,
+    RHO_INDI = 15
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(Species, {
@@ -33,13 +42,26 @@ NLOHMANN_JSON_SERIALIZE_ENUM(Species, {
     {Species::DESCENDANTS_OF_DRACO, "Descendants of Draco"},
     {Species::MECHANEMA, "Mechanema"},
     {Species::ORION_HEGEMONY, "Orion Hegemony"},
-    {Species::TERRAN_FACTIONS, "Terran Factions"}
+    {Species::TERRAN_FACTIONS, "Terran Factions"},
+    {Species::TERRAN_ALLIANCE, "Terran Alliance"},
+    {Species::TERRAN_CONGLOMERATE, "Terran Conglomerate"},
+    {Species::TERRAN_FEDERATION, "Terran Federation"},
+    {Species::TERRAN_REPUBLIC, "Terran Republic"},
+    {Species::TERRAN_UNION, "Terran Union"},
+    {Species::MAGELLAN, "Wardens of Magellan"},
+    {Species::LYRA, "Enlightened of Lyra"},
+    {Species::EXILES, "The Exiles"},
+    {Species::RHO_INDI, "Rho Indi Syndicate"}
 });
 
-inline constexpr std::array<Species, 7> ALL_SPECIES = {
+inline constexpr std::array<Species, 16> ALL_SPECIES = {
     Species::ERIDANI_EMPIRE, Species::HYDRAN_PROGRESS, Species::PLANTA,
     Species::DESCENDANTS_OF_DRACO, Species::MECHANEMA,
-    Species::ORION_HEGEMONY, Species::TERRAN_FACTIONS
+    Species::ORION_HEGEMONY, Species::TERRAN_FACTIONS,
+    Species::TERRAN_ALLIANCE, Species::TERRAN_CONGLOMERATE,
+    Species::TERRAN_FEDERATION, Species::TERRAN_REPUBLIC,
+    Species::TERRAN_UNION, Species::MAGELLAN, Species::LYRA, Species::EXILES,
+    Species::RHO_INDI
 };
 
 #endif //ECLIPSE_RESOURCES_H

@@ -80,4 +80,8 @@ bool place_warp_portal(State& state, uint8_t player_id, uint8_t galaxy_cell_idx)
 
 constexpr uint8_t POP_TRACK_MAX = 12; // cubes per track
 
+// The Exiles' populated Orbitals are Ships (STARBASE units, which they cannot
+// build): add / remove those units to match the board.
+void SyncExileOrbitals(State& state);
+
 #endif // ECLIPSE_BONUS_H

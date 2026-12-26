@@ -32,7 +32,7 @@ namespace open_spiel::eclipse
             }
 
             const bool wormhole_generator =
-                state.players[player_id].has_tech(TechBit::WORMHOLE_GENERATOR);
+                state.players[player_id].has_wormhole_generator();
             uint8_t dest_mask = 0;
             if (!wormhole_generator)
             {
@@ -303,6 +303,8 @@ namespace open_spiel::eclipse
 
         // Sector must be an explored tile and completely unowned/vacant
         if (sector.sector_id == 0 || sector.owner_id != 255) return false;
+        const SectorDefinition* def = get_sector_definition(sector.sector_id);
+        if (def != nullptr && !def->takes_disc()) return false;
 
         InfluenceShipMap local;
         const InfluenceShipMap* m = map;
@@ -454,7 +456,8 @@ namespace open_spiel::eclipse
         is.activations_remaining = activations > 0 ? activations : 1;
 
         // Mandatory rule: Activating an Influence action automatically restores up to 2 spent colony ships faceup
-        refresh_colony_ships(state.players[player_id], 2);
+        refresh_colony_ships(state.players[player_id],
+                             state.players[player_id].species_id == Species::MAGELLAN ? 1 : 2);
 
         is.phase = InfluenceState::Phase::choose_influence;
         return true;

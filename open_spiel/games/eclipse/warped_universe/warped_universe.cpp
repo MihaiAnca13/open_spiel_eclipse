@@ -1,8 +1,56 @@
 #include "warped_universe.h"
 #include "../state.h"
 #include "layouts.h"
+#include "adjacency.h"
 
 namespace open_spiel::eclipse {
+
+namespace {
+
+// Splits each placed Nebula into its three Subsectors: b and c live in unused
+// grid corners, and links make them border the parent's neighbours.
+void LinkNebulas(::State& state) {
+    for (int q = -GALAXY_RADIUS; q <= GALAXY_RADIUS; ++q) {
+        for (int r = -GALAXY_RADIUS; r <= GALAXY_RADIUS; ++r) {
+            const Sector& parent = state.galaxy.at(q, r);
+            if (parent.sector_id != 295 && parent.sector_id != 395) continue;
+            const int side = parent.sector_id == 295 ? 1 : -1;
+            const HexCoord self{static_cast<int8_t>(q), static_cast<int8_t>(r)};
+            const HexCoord sub[2] = {{static_cast<int8_t>(7 * side), static_cast<int8_t>(7 * side)},
+                                     {static_cast<int8_t>(7 * side), static_cast<int8_t>(6 * side)}};
+            const HexCoord dead{static_cast<int8_t>(6 * side), static_cast<int8_t>(7 * side)};
+            const auto link = [&](const HexCoord& from, int dir, const HexCoord& to, int to_dir) {
+                const int idx = hex_to_index(from.q, from.r) * 6 + dir;
+                state.warp_link_dest_cell[idx] = static_cast<uint8_t>(hex_to_index(to.q, to.r));
+                state.warp_link_dest_dir[idx] = static_cast<uint8_t>(to_dir);
+            };
+            // Outer edges of b and c at rotation 0; the parent keeps 3 and 4.
+            constexpr int kEdges[2][2] = {{5, 0}, {2, 1}};
+            for (int s = 0; s < 2; ++s) {
+                for (int d = 0; d < 6; ++d) link(sub[s], d, dead, 0);
+                for (const int edge : kEdges[s]) {
+                    const int dir = (edge + parent.rotation) % 6;
+                    const AdjacencyResult out = GetAdjacency(state, self, dir);
+                    link(sub[s], dir, out.to, out.opposite_edge);
+                    link(out.to, out.opposite_edge, sub[s], dir);
+                }
+            }
+            // Internal wormholes; every other edge of a Subsector leads nowhere.
+            const int rot = parent.rotation;
+            const auto join = [&](const HexCoord& a, int da, const HexCoord& b, int db) {
+                link(a, (da + rot) % 6, b, (db + rot) % 6);
+                link(b, (db + rot) % 6, a, (da + rot) % 6);
+            };
+            join(self, 5, sub[0], 2);
+            join(self, 2, sub[1], 5);
+            join(sub[0], 3, sub[1], 0);
+            link(self, (0 + rot) % 6, dead, 0);
+            link(self, (1 + rot) % 6, dead, 0);
+        }
+    }
+}
+
+}  // namespace
 
 void RebuildWarpLinks(::State& state, int players_count_override) {
     // 1. Initialize layout kinds from BASE_LAYOUT_CELLS
@@ -13,6 +61,25 @@ void RebuildWarpLinks(::State& state, int players_count_override) {
     // 2. Reset warp links to 255 (meaning no link)
     state.warp_link_dest_cell.fill(255);
     state.warp_link_dest_dir.fill(255);
+
+    if (state.options.hyperlanes || state.options.galactic_events) {
+        state.warped_universe = false;  // two different maps
+        if (state.options.hyperlanes) {
+            // The base kinds are the Warped Universe map; this one only lacks cells.
+            state.layout_kinds.fill(static_cast<uint8_t>(SectorType::OUTER));
+            for (const auto& [q, r] : HYPERLANE_ABSENT_CELLS) {
+                state.layout_kinds[hex_to_index(q, r)] = static_cast<uint8_t>(SectorType::WARP);
+            }
+            for (const HyperlaneLink& link : HYPERLANE_LINKS) {
+                const int idx = hex_to_index(link.q, link.r) * 6 + link.edge;
+                state.warp_link_dest_cell[idx] =
+                    static_cast<uint8_t>(hex_to_index(link.to_q, link.to_r));
+                state.warp_link_dest_dir[idx] = static_cast<uint8_t>(link.to_edge);
+            }
+        }
+        if (state.options.galactic_events) LinkNebulas(state);
+        return;
+    }
 
     if (!state.warped_universe) {
         return;

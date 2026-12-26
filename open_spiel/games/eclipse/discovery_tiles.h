@@ -34,7 +34,7 @@ enum class DiscoveryBit : uint64_t {
     PART_SOLITON_MISSILE = 1ULL << 21,
     PART_RIFT_CONDUCTOR = 1ULL << 22,
     // resources
-    RESOURCE_SCIENCE_3_MONEY_3 = 1ULL << 23,
+    RESOURCES_3MONEY_3ANY = 1ULL << 23,
     RESOURCES_2MAT_2S_3MONEY = 1ULL << 24,
     RESOURCES_6_MATERIALS = 1ULL << 25,
     RESOURCES_5_SCIENCE = 1ULL << 26,
@@ -79,9 +79,9 @@ static const DiscoveryTileDefinition DISCOVERY_TILE_TABLE[] = {
     { DiscoveryBit::PART_SOLITON_MISSILE, "Soliton Missile Part", 1 },
     { DiscoveryBit::PART_RIFT_CONDUCTOR, "Rift Conductor Part", 1 },
     // resources
-    { DiscoveryBit::RESOURCE_SCIENCE_3_MONEY_3, "Science 3 Money 3", 2 },
+    { DiscoveryBit::RESOURCES_3MONEY_3ANY, "Resources 3 Money 3 Any", 1 },
     { DiscoveryBit::RESOURCES_2MAT_2S_3MONEY, "Resources 2Mat 2S 3Mon", 2 },
-    { DiscoveryBit::RESOURCES_6_MATERIALS, "Resources 3 Materials", 3 },
+    { DiscoveryBit::RESOURCES_6_MATERIALS, "Resources 6 Materials", 3 },
     { DiscoveryBit::RESOURCES_5_SCIENCE, "Resources 5 Science", 3 },
     { DiscoveryBit::RESOURCES_8_MONEY, "Resources 8 Money", 3 },
     // variable vp

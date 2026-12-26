@@ -7,6 +7,8 @@
 
 #include <array>
 #include "open_spiel/json/include/nlohmann/json.hpp"
+#include <cstdio>
+#include <cstdlib>
 
 namespace open_spiel {
 namespace eclipse {
@@ -27,9 +29,11 @@ public:
 
     void clear() { size_ = 0; }
     void push_back(const T& val) {
-        if (size_ < N) {
-            data_[size_++] = val;
+        if (size_ >= N) {  // a silently dropped element is a rules bug
+            std::fprintf(stderr, "FixedVector overflow: capacity %zu\n", N);
+            std::abort();
         }
+        data_[size_++] = val;
     }
     void pop_back() {
         if (size_ > 0) {

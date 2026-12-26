@@ -25,6 +25,22 @@ namespace open_spiel::eclipse {
 
 bool IsNPC(uint8_t p) { return p == NPC_PLAYER_ID; }
 
+static bool IsDraco(const ::State& state, uint8_t player_id) {
+    return player_id < state.players.size() &&
+           state.players[player_id].species_id == Species::DESCENDANTS_OF_DRACO;
+}
+
+// Whether the sector's NPC ships are all Ancients (no Guardian or GCDS).
+static bool OnlyAncients(const ::State& state, uint16_t sector_id) {
+    for (const Unit& u : state.unit_registry) {
+        if (u.sector_id == sector_id && u.player_id == NPC_PLAYER_ID &&
+            u.type != ShipType::ANCIENT) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // Counts alive ships of a (player, type) pair currently in the given sector.
 uint8_t CountAliveInSector(const ::State& state, uint8_t player_id,
                            ShipType type, uint16_t sector_id) {
@@ -50,7 +66,8 @@ uint8_t CountAliveInSectorAnyType(const ::State& state, uint8_t player_id,
 }
 
 // Build a unique list of player_ids that have at least one ship in the given
-// sector. NPC ships are always included.
+// sector. Ancients and the Descendants of Draco coexist, so Ancients only take
+// part when another faction is there to fight them.
 std::vector<uint8_t> CollectSectorParticipants(const ::State& state,
                                                uint16_t sector_id) {
     std::vector<uint8_t> result;
@@ -61,6 +78,15 @@ std::vector<uint8_t> CollectSectorParticipants(const ::State& state,
                 result.push_back(u.player_id);
             }
         }
+    }
+    bool fought = !OnlyAncients(state, sector_id);
+    for (const Unit& u : state.unit_registry) {
+        fought |= u.sector_id == sector_id && u.player_id != NPC_PLAYER_ID &&
+                  !IsDraco(state, u.player_id);
+    }
+    if (!fought) {
+        result.erase(std::remove(result.begin(), result.end(), NPC_PLAYER_ID),
+                     result.end());
     }
     return result;
 }
@@ -191,6 +217,17 @@ bool DieHitsTarget(const ::State& state, uint8_t attacker_id,
 void RecordDestroyedShip(::State& state, uint8_t owner, ShipType type,
                          uint8_t destroyed_by) {
     DestroyedShipRecord rec{owner, type, 1, destroyed_by};
+    if (owner < state.players.size() && type == ShipType::STARBASE &&
+        state.players[owner].species_id == Species::EXILES) {
+        Sector* sector = state.galaxy.FindSectorById(state.combat_state.active_sector_id);
+        const SectorDefinition* def =
+            sector ? get_sector_definition(sector->sector_id) : nullptr;
+        if (def != nullptr) {
+            sector->occupied_slots_mask &= static_cast<uint16_t>(~(1u << def->slots.size()));
+            // shortcut: Science graveyard rather than a Money/Science choice.
+            ++state.players[owner].graveyard_counts[1];
+        }
+    }
     CombatState& cs = state.combat_state;
     if (cs.destroyed_ships_size < kMaxDestroyedPerBattle) {
         cs.destroyed_ships[cs.destroyed_ships_size++] = rec;
@@ -238,18 +275,46 @@ void HealMorphShieldsAfterRound(::State& state) {
     }
 }
 
-// Apply the Rift Cannon's self-damage to one of the firing group's own ships in
-// the active sector. Called once per rolled die, independent of targeting.
-void ApplyRiftSelfDamage(::State& state, uint8_t attacker_id,
-                         ShipType attacker_type, int self_damage) {
-    if (self_damage <= 0) return;
-    const uint16_t sector = state.combat_state.active_sector_id;
+void WeaponDicePerColor(const ::State& state, uint8_t attacker_id,
+                        ShipType type, bool missiles,
+                        uint8_t (&dice_per_color)[5]);
+
+// The bot's getRiftBackfireAllocation: a volley's backfire is pooled over the
+// firing player's Rift-armed ships, destroying the costliest it can, then
+// damaging the costliest. A ship lost this way is the opponent's kill.
+void ApplyRiftBackfire(::State& state, uint8_t owner, uint16_t sector,
+                       int damage) {
+    if (damage <= 0) return;
+    const CombatState& cs = state.combat_state;
+    const uint8_t opponent = owner == cs.current_attacker_id
+                                 ? cs.current_defender_id
+                                 : cs.current_attacker_id;
+    struct Entry { int cost, needed; size_t unit; };
+    std::array<Entry, 128> entries;
+    size_t size = 0;
     for (size_t i = 0; i < state.unit_registry.size(); ++i) {
-        Unit& unit = state.unit_registry[i];
-        if (unit.player_id == attacker_id && unit.type == attacker_type &&
-            unit.sector_id == sector) {
-            ApplyDamageToUnit(state, unit, self_damage, attacker_id);
-            return;
+        const Unit& u = state.unit_registry[i];
+        if (u.player_id != owner || u.sector_id != sector) continue;
+        uint8_t dice[5];
+        WeaponDicePerColor(state, owner, u.type, /*missiles=*/false, dice);
+        if (dice[static_cast<int>(DieColor::PURPLE)] == 0) continue;
+        const int cost = u.type == ShipType::DREADNOUGHT ? 8
+                         : u.type == ShipType::CRUISER   ? 5
+                                                         : 3;
+        entries[size++] = {cost, HullForPlayer(state, owner, u.type) + 1 - u.damage, i};
+    }
+    std::sort(entries.begin(), entries.begin() + size,
+              [](const Entry& a, const Entry& b) {
+                  return a.cost != b.cost ? a.cost > b.cost : a.needed < b.needed;
+              });
+    for (const bool finishing : {true, false}) {
+        for (size_t i = 0; i < size; ++i) {
+            Entry& e = entries[i];
+            const int given = std::min(damage, e.needed);
+            if (given <= 0 || (finishing && given < e.needed)) continue;
+            ApplyDamageToUnit(state, state.unit_registry[e.unit], given, opponent);
+            damage -= given;
+            e.needed -= given;
         }
     }
 }
@@ -313,54 +378,119 @@ size_t ChooseBestTarget(const ::State& state, uint8_t attacker_id,
     return best_idx;
 }
 
-// Apply a hitting die's damage to `target_idx`. Does NOT apply self-damage
-// (the caller applies that once at roll time). Returns true if the die hit.
-//
-// Antimatter Splitter: a hitting red (antimatter) die may divide its damage
-// among several ships. We model this as a greedy split — destroy the chosen
-// primary, then carry leftover damage to the next-best legal hittable target,
-// largest first. Manual point-by-point distribution is not exposed as separate
-// actions; this keeps the tech mechanically active without inflating the tree.
+// Antimatter Splitter: each point of a red cannon die is assigned on its own.
+bool DieSplits(const ::State& state) {
+    const CombatState& cs = state.combat_state;
+    const uint8_t attacker = cs.pending_target_group_player;
+    return !cs.pending_dice_are_missiles && !cs.pending_dice_pop_attack &&
+           attacker < state.players.size() &&
+           cs.pending_die_index < cs.pending_die_count &&
+           static_cast<DieColor>(cs.pending_die_colors[cs.pending_die_index]) ==
+               kAntimatterDie &&
+           state.players[attacker].has_tech(TechBit::ANTIMATTER_SPLITTER);
+}
+
+// Apply `damage` from a die to `target_idx` if the die hits it.
 bool ApplyHitDamage(::State& state, uint8_t attacker_id, ShipType attacker_type,
-                    uint8_t roll, DieColor color, size_t target_idx) {
+                    uint8_t roll, DieColor color, size_t target_idx,
+                    int damage) {
     if (!IsLegalDieTarget(state, attacker_id, target_idx)) return false;
     Unit& target = state.unit_registry[target_idx];
-    if (!DieHitsTarget(state, attacker_id, attacker_type, roll, color, target)) {
+    if (damage <= 0 || !DieHitsTarget(state, attacker_id, attacker_type, roll,
+                                      color, target)) {
         return false;
     }
-    const int damage = DamageForDie(roll, color);
-    if (damage <= 0) return false;
-
-    const bool splitter =
-        attacker_id != NPC_PLAYER_ID && attacker_id < state.players.size() &&
-        color == kAntimatterDie &&
-        state.players[attacker_id].has_tech(TechBit::ANTIMATTER_SPLITTER);
-    if (!splitter) {
-        ApplyDamageToUnit(state, target, damage, attacker_id);
-        return true;
-    }
-
-    int pool = damage;
-    int need = HullForPlayer(state, target.player_id, target.type) -
-               target.damage + 1;
-    if (need < 1) need = 1;
-    int give = std::min(pool, need);
-    ApplyDamageToUnit(state, target, give, attacker_id);
-    pool -= give;
-    while (pool > 0) {
-        const size_t next =
-            ChooseBestTarget(state, attacker_id, attacker_type, roll, color);
-        if (next == SIZE_MAX) break;
-        Unit& t2 = state.unit_registry[next];
-        int need2 = HullForPlayer(state, t2.player_id, t2.type) - t2.damage + 1;
-        if (need2 < 1) need2 = 1;
-        const int give2 = std::min(pool, need2);
-        ApplyDamageToUnit(state, t2, give2, attacker_id);
-        pool -= give2;
-        if (give2 < need2) break;  // can't destroy this one; rest is wasted
-    }
+    ApplyDamageToUnit(state, target, damage, attacker_id);
     return true;
 }
+
+namespace {
+// The bot's getAIHitAllocation: NPC dice are allocated as one salvo, destroying
+// as many of the costliest ships as possible, then damaging the costliest most.
+// shortcut: ranks by printed cost, so faction discounts that swap two ship types
+// are ignored; exhaustive search, fine for the few dice NPCs roll.
+constexpr ShipType kByCost[4] = {ShipType::DREADNOUGHT, ShipType::CRUISER,
+                                 ShipType::STARBASE, ShipType::INTERCEPTOR};
+
+struct SalvoSearch {
+    const ::State& state;
+    std::array<int, 128> damage{};  // -1 once destroyed
+    std::array<int, kMaxPendingDice> current{}, best{};
+    std::array<int, 8> score{};  // destroyed per cost rank, then damage
+    std::array<int, 8> best_score{};
+    bool found = false;
+
+    void Search(int die) {
+        const CombatState& cs = state.combat_state;
+        if (die == cs.pending_die_count) {
+            std::array<int, 8> total = score;
+            for (size_t i = 0; i < state.unit_registry.size(); ++i) {
+                if (!IsLegalDieTarget(state, NPC_PLAYER_ID, i) || damage[i] < 0) continue;
+                for (int rank = 0; rank < 4; ++rank) {
+                    if (state.unit_registry[i].type == kByCost[rank]) total[4 + rank] += damage[i];
+                }
+            }
+            if (!found || total > best_score) {
+                found = true;
+                best_score = total;
+                best = current;
+            }
+            return;
+        }
+        const uint8_t face = cs.pending_die_values[die];
+        const DieColor color = static_cast<DieColor>(cs.pending_die_colors[die]);
+        const int dealt = DamageForDie(face, color);
+        bool assigned = false;
+        for (int rank = 0; rank < 4; ++rank) {
+            // Identical ships are interchangeable: hit the most damaged one.
+            int target = -1;
+            for (size_t i = 0; i < state.unit_registry.size(); ++i) {
+                const Unit& u = state.unit_registry[i];
+                if (u.type != kByCost[rank] || damage[i] < 0 || dealt <= 0 ||
+                    !IsLegalDieTarget(state, NPC_PLAYER_ID, i) ||
+                    !DieHitsTarget(state, NPC_PLAYER_ID, cs.pending_target_group_type,
+                                   face, color, u)) {
+                    continue;
+                }
+                if (target < 0 || damage[i] > damage[target]) target = static_cast<int>(i);
+            }
+            if (target < 0) continue;
+            assigned = true;
+            const Unit& u = state.unit_registry[target];
+            const int before = damage[target];
+            const bool destroys = before + dealt > HullForPlayer(state, u.player_id, u.type);
+            damage[target] = destroys ? -1 : before + dealt;
+            score[rank] += destroys;
+            current[die] = target;
+            Search(die + 1);
+            score[rank] -= destroys;
+            damage[target] = before;
+        }
+        if (!assigned) {
+            current[die] = -1;
+            Search(die + 1);
+        }
+    }
+};
+
+void AllocateNpcSalvo(::State& state) {
+    CombatState& cs = state.combat_state;
+    SalvoSearch search{state};
+    for (size_t i = 0; i < state.unit_registry.size(); ++i) {
+        search.damage[i] = state.unit_registry[i].damage;
+    }
+    search.Search(0);
+    for (uint8_t die = 0; die < cs.pending_die_count; ++die) {
+        if (search.best[die] < 0) continue;
+        ApplyHitDamage(state, NPC_PLAYER_ID, cs.pending_target_group_type,
+                       cs.pending_die_values[die],
+                       static_cast<DieColor>(cs.pending_die_colors[die]),
+                       search.best[die],
+                       DamageForDie(cs.pending_die_values[die],
+                                    static_cast<DieColor>(cs.pending_die_colors[die])));
+    }
+}
+}  // namespace
 
 // Drain destroyed units out of the registry at the end of a battle.
 void FlushDestroyedShips(::State& state) {
@@ -427,6 +557,7 @@ void RebuildInitiativeTimeline(::State& state) {
               });
 }
 
+uint8_t CountCurrentPairParticipantsWithShips(const ::State& state);
 bool CompleteRetreatIfReady(::State& state, uint8_t player_id, ShipType type);
 bool StartNextPairInActiveSector(::State& state);
 
@@ -434,7 +565,8 @@ bool StartNextPairInActiveSector(::State& state);
 // true when a non-exhausted group is found at the cursor.
 bool AdvanceToNextAliveGroup(::State& state) {
     CombatState& cs = state.combat_state;
-    while (cs.initiative_idx < cs.initiative_size) {
+    while (cs.initiative_idx < cs.initiative_size &&
+           CountCurrentPairParticipantsWithShips(state) > 1) {
         InitiativeGroup& g = cs.initiative_timeline[cs.initiative_idx];
         g.alive_count = CountAliveInSector(state, g.player_id, g.type,
                                            cs.active_sector_id);
@@ -603,45 +735,36 @@ bool StartNextPairInActiveSector(::State& state) {
                participants.end();
     };
 
-    // Prefer the battle's precomputed defender (NPC / sector controller) when
-    // it is still present; this reuses identify_combat_sectors' decision
-    // instead of re-deriving it from the galaxy.
-    uint8_t defender = kNoPlayer;
-    const auto& battle = cs.battle_queue[cs.current_battle_idx];
-    if (battle.defender_idx < battle.participant_count) {
-        const uint8_t pref = battle.participant_ids[battle.defender_idx];
-        if (present(pref)) defender = pref;
-    }
-    if (defender == kNoPlayer) {
-        for (uint8_t p : participants) {
-            if (p == NPC_PLAYER_ID) { defender = p; break; }
-        }
-    }
-    if (defender == kNoPlayer) {
-        uint32_t earliest = UINT32_MAX;
-        for (uint8_t p : participants) {
+    // Reverse order of entry: the two latest entrants fight first. The sector's
+    // controller counts as earlier than any entrant, and NPCs earlier still.
+    const Sector* sector = state.galaxy.FindSectorById(cs.active_sector_id);
+    const uint8_t owner = sector != nullptr ? sector->owner_id : kNoPlayer;
+    uint8_t attacker = kNoPlayer, defender = kNoPlayer;
+    int64_t attacker_key = -1, defender_key = -1;
+    for (uint8_t p : participants) {
+        int64_t key = p == NPC_PLAYER_ID ? 0 : 1;
+        if (p != NPC_PLAYER_ID && p != owner) {
+            uint32_t earliest = UINT32_MAX;
             for (const Unit& u : state.unit_registry) {
-                if (u.player_id == p && u.sector_id == cs.active_sector_id &&
-                    u.arrival_order < earliest) {
-                    earliest = u.arrival_order;
-                    defender = p;
+                if (u.player_id == p && u.sector_id == cs.active_sector_id) {
+                    earliest = std::min(earliest, u.arrival_order);
                 }
             }
+            key = 2 + static_cast<int64_t>(earliest);
+        }
+        if (key > attacker_key) {
+            defender = attacker;
+            defender_key = attacker_key;
+            attacker = p;
+            attacker_key = key;
+        } else if (key > defender_key) {
+            defender = p;
+            defender_key = key;
         }
     }
-
-    // Attacker: the latest entrant among the remaining non-defenders.
-    uint8_t attacker = kNoPlayer;
-    uint32_t latest = 0;
-    for (uint8_t p : participants) {
-        if (p == defender) continue;
-        for (const Unit& u : state.unit_registry) {
-            if (u.player_id == p && u.sector_id == cs.active_sector_id &&
-                u.arrival_order >= latest) {
-                latest = u.arrival_order;
-                attacker = p;
-            }
-        }
+    if (defender == NPC_PLAYER_ID && IsDraco(state, attacker) &&
+        OnlyAncients(state, cs.active_sector_id)) {
+        return false;
     }
     if (attacker == kNoPlayer || defender == kNoPlayer) return false;
     cs.current_attacker_id = attacker;
@@ -712,7 +835,7 @@ void ComputeLegalRetreatDestinations(const ::State& state,
         rotate_edge_mask(src_def->wormholes_mask, src_sec.rotation);
     const bool wormhole_generator =
         retreating_player < state.players.size() &&
-        state.players[retreating_player].has_tech(TechBit::WORMHOLE_GENERATOR);
+        state.players[retreating_player].has_wormhole_generator();
 
     for (int d = 0; d < 6; ++d) {
         auto [neighbor_coord, opposite_edge] = GetAdjacency(state, src, d);
@@ -773,21 +896,21 @@ bool identify_combat_sectors(const ::State& state,
         info.participant_count = static_cast<uint8_t>(participants.size());
         for (uint8_t k = 0; k < info.participant_count; ++k) {
             info.participant_ids[k] = participants[k];
-            uint32_t latest = 0;
+            uint32_t earliest = UINT32_MAX;
             for (const Unit& u : state.unit_registry) {
                 if (u.sector_id == info.sector_id &&
                     u.player_id == participants[k]) {
-                    if (u.arrival_order > latest) latest = u.arrival_order;
+                    earliest = std::min(earliest, u.arrival_order);
                 }
             }
-            info.latest_arrival[k] = latest;
+            info.entry_order[k] = earliest;
         }
         // Sort participants ascending by entry order (earliest first).
         for (uint8_t a = 0; a < info.participant_count; ++a) {
             for (uint8_t b = static_cast<uint8_t>(a + 1);
                  b < info.participant_count; ++b) {
-                if (info.latest_arrival[b] < info.latest_arrival[a]) {
-                    std::swap(info.latest_arrival[a], info.latest_arrival[b]);
+                if (info.entry_order[b] < info.entry_order[a]) {
+                    std::swap(info.entry_order[a], info.entry_order[b]);
                     std::swap(info.participant_ids[a], info.participant_ids[b]);
                 }
             }
@@ -818,7 +941,7 @@ bool identify_combat_sectors(const ::State& state,
         if (!defender_found) {
             uint8_t min_idx = 0;
             for (uint8_t k = 1; k < info.participant_count; ++k) {
-                if (info.latest_arrival[k] < info.latest_arrival[min_idx]) {
+                if (info.entry_order[k] < info.entry_order[min_idx]) {
                     min_idx = k;
                 }
             }
@@ -897,8 +1020,8 @@ int SetupVolley(::State& state, uint8_t attacker_id, ShipType type,
                                         cs.active_sector_id);
     cs.pending_die_count = 0;
     cs.pending_die_index = 0;
-    for (int ship = 0; ship < n_ships; ++ship) {
-        for (int c = 0; c < 5; ++c) {
+    for (int c = 0; c < 5; ++c) {
+        for (int ship = 0; ship < n_ships; ++ship) {
             for (int d = 0; d < dice_per_color[c]; ++d) {
                 if (cs.pending_die_count >= kMaxPendingDice) break;
                 cs.pending_die_values[cs.pending_die_count] = 0;  // unrolled
@@ -923,12 +1046,29 @@ int SetupVolley(::State& state, uint8_t attacker_id, ShipType type,
 void OnVolleyComplete(::State& state) {
     CombatState& cs = state.combat_state;
     const bool pop_attack = cs.pending_dice_pop_attack;
+    int backfire = 0;
+    for (uint8_t i = 0; i < cs.pending_die_count; ++i) {
+        backfire += SelfDamageForDie(cs.pending_die_values[i],
+                                     static_cast<DieColor>(cs.pending_die_colors[i]));
+    }
+    ApplyRiftBackfire(state, cs.pending_target_group_player,
+                      pop_attack ? cs.pop_attack_sector_id : cs.active_sector_id,
+                      backfire);
     cs.pending_target_group_player = kNoPlayer;
     cs.pending_die_count = 0;
     cs.pending_die_index = 0;
     cs.pending_dice_are_missiles = false;
     cs.pending_dice_pop_attack = false;
     if (pop_attack) {
+        return;
+    }
+    if (CountCurrentPairParticipantsWithShips(state) <= 1) {
+        cs.ship_order_size = 0;
+        cs.ship_order_idx = 0;
+        cs.initiative_idx = cs.initiative_size;
+        if (cs.phase == CombatState::Phase::engagement_firing) {
+            cs.phase = CombatState::Phase::choose_engagement_action;
+        }
         return;
     }
     // If draining the ship-order queue, advance within it rather than advancing
@@ -956,57 +1096,126 @@ void OnVolleyComplete(::State& state) {
 
 void AdvanceDie(::State& state) {
     CombatState& cs = state.combat_state;
+    cs.pending_split_damage = 0;
     ++cs.pending_die_index;
     if (cs.pending_die_index >= cs.pending_die_count) {
         OnVolleyComplete(state);
     }
 }
 
-void ResolveCombatDie(::State& state, uint8_t face) {
-    CombatState& cs = state.combat_state;
-    if (cs.pending_target_group_player == kNoPlayer ||
-        cs.pending_die_index >= cs.pending_die_count) {
-        return;
-    }
+namespace {
+// Whether the die being resolved does nothing.
+bool DieMisses(const ::State& state) {
+    const CombatState& cs = state.combat_state;
     const uint8_t i = cs.pending_die_index;
-    cs.pending_die_values[i] = face;
+    const uint8_t face = cs.pending_die_values[i];
     const uint8_t attacker = cs.pending_target_group_player;
     const ShipType type = cs.pending_target_group_type;
     const DieColor color = static_cast<DieColor>(cs.pending_die_colors[i]);
-
-    // Rift self-damage applies regardless of how / whether the die is assigned.
-    ApplyRiftSelfDamage(state, attacker, type, SelfDamageForDie(face, color));
-
     if (cs.pending_dice_pop_attack) {
-        if (DieHitsShield(state, attacker, type, face, color, /*shield=*/0)) {
-            Sector* sec = state.galaxy.FindSectorById(cs.pop_attack_sector_id);
-            const int cap = sec ? CountOccupiedSlots(sec->occupied_slots_mask) : 0;
-            const int total = std::min<int>(
-                cap, cs.pop_attack_damage_remaining + DamageForDie(face, color));
-            cs.pop_attack_damage_remaining = static_cast<uint8_t>(total);
+        return !DieHitsShield(state, attacker, type, face, color, /*shield=*/0);
+    }
+    return CountLegalTargets(state, attacker) > 0 &&
+           (DamageForDie(face, color) == 0 ||
+            CountHittableTargets(state, attacker, type, face, color) == 0);
+}
+
+// Apply rolled dice in order until one needs a decision.
+void ResolveRolledDice(::State& state) {
+    CombatState& cs = state.combat_state;
+    while (cs.pending_target_group_player != kNoPlayer &&
+           cs.pending_die_index < cs.pending_die_count) {
+        if (cs.pending_target_group_player == NPC_PLAYER_ID) {
+            AllocateNpcSalvo(state);
+            OnVolleyComplete(state);
+            return;
+        }
+        if (LyraMayReroll(state)) return;
+        const uint8_t i = cs.pending_die_index;
+        const uint8_t face = cs.pending_die_values[i];
+        const uint8_t attacker = cs.pending_target_group_player;
+        const ShipType type = cs.pending_target_group_type;
+        const DieColor color = static_cast<DieColor>(cs.pending_die_colors[i]);
+
+        if (cs.pending_dice_pop_attack) {
+            if (DieHitsShield(state, attacker, type, face, color, /*shield=*/0)) {
+                Sector* sec = state.galaxy.FindSectorById(cs.pop_attack_sector_id);
+                const int cap = sec ? CountOccupiedSlots(sec->occupied_slots_mask) : 0;
+                const int total = std::min<int>(
+                    cap, cs.pop_attack_damage_remaining + DamageForDie(face, color));
+                cs.pop_attack_damage_remaining = static_cast<uint8_t>(total);
+            }
+            AdvanceDie(state);
+            continue;
+        }
+
+        int damage = DamageForDie(face, color);
+        if (DieSplits(state)) {
+            if (cs.pending_split_damage == 0) cs.pending_split_damage = damage;
+            damage = cs.pending_split_damage;
+        }
+        const uint8_t hittable =
+            CountHittableTargets(state, attacker, type, face, color);
+        // A player decision is only worth a node when the die deals damage and
+        // the player has a genuine target choice (two or more ships it could
+        // hit). Misses and forced single-target hits resolve here.
+        if (damage > 0 && hittable >= 2) return;
+        if (damage > 0 && hittable == 1) {
+            ApplyHitDamage(state, attacker, type, face, color,
+                           ChooseBestTarget(state, attacker, type, face, color),
+                           damage);
         }
         AdvanceDie(state);
+    }
+}
+}  // namespace
+
+uint8_t NextUnrolledDie(const CombatState& cs) {
+    for (uint8_t i = cs.pending_die_index; i < cs.pending_die_count; ++i) {
+        if (cs.pending_die_values[i] == 0) return i;
+    }
+    return cs.pending_die_count;
+}
+
+bool LyraMayReroll(const ::State& state) {
+    const CombatState& cs = state.combat_state;
+    const uint8_t attacker = cs.pending_target_group_player;
+    if (attacker == kNoPlayer || attacker >= state.players.size() ||
+        cs.pending_die_index >= cs.pending_die_count ||
+        cs.pending_split_damage > 0 ||
+        NextUnrolledDie(cs) < cs.pending_die_count) {
+        return false;
+    }
+    const ::Player& player = state.players[attacker];
+    return player.species_id == Species::LYRA && player.colony_ships_available > 0 &&
+           SelfDamageForDie(cs.pending_die_values[cs.pending_die_index],
+                            static_cast<DieColor>(cs.pending_die_colors[cs.pending_die_index])) == 0 &&
+           DieMisses(state);
+}
+
+void RerollMissedDie(::State& state) {
+    if (!LyraMayReroll(state)) return;
+    CombatState& cs = state.combat_state;
+    --state.players[cs.pending_target_group_player].colony_ships_available;
+    cs.pending_die_values[cs.pending_die_index] = 0;  // rolled again by chance
+}
+
+void KeepMissedDie(::State& state) {
+    if (!LyraMayReroll(state)) return;
+    AdvanceDie(state);
+    ResolveRolledDice(state);
+}
+
+// The whole volley is rolled (one chance node per die) before any die is
+// assigned.
+void ResolveCombatDie(::State& state, uint8_t face) {
+    CombatState& cs = state.combat_state;
+    const uint8_t i = NextUnrolledDie(cs);
+    if (cs.pending_target_group_player == kNoPlayer || i >= cs.pending_die_count) {
         return;
     }
-
-    const int damage = DamageForDie(face, color);
-    const uint8_t hittable =
-        CountHittableTargets(state, attacker, type, face, color);
-    // A player decision is only worth a node when the die deals damage and the
-    // player has a genuine target choice (two or more ships it could hit).
-    // NPC fire, misses, and forced single-target hits resolve automatically.
-    const bool player_choice =
-        attacker != NPC_PLAYER_ID && damage > 0 && hittable >= 2;
-    if (player_choice) {
-        return;  // leave the rolled die for the firing player to assign
-    }
-    if (damage > 0 && hittable >= 1) {
-        const size_t best = ChooseBestTarget(state, attacker, type, face, color);
-        if (best != SIZE_MAX) {
-            ApplyHitDamage(state, attacker, type, face, color, best);
-        }
-    }
-    AdvanceDie(state);
+    cs.pending_die_values[i] = face;
+    if (NextUnrolledDie(cs) >= cs.pending_die_count) ResolveRolledDice(state);
 }
 
 void ApplyPlayerDieTarget(::State& state, size_t target_idx) {
@@ -1021,9 +1230,11 @@ void ApplyPlayerDieTarget(::State& state, size_t target_idx) {
     const uint8_t attacker = cs.pending_target_group_player;
     const ShipType type = cs.pending_target_group_type;
     const DieColor color = static_cast<DieColor>(cs.pending_die_colors[i]);
-    // Self-damage was already applied at roll time; only apply target damage.
-    ApplyHitDamage(state, attacker, type, face, color, target_idx);
-    AdvanceDie(state);
+    const bool splits = DieSplits(state) && cs.pending_split_damage > 0;
+    ApplyHitDamage(state, attacker, type, face, color, target_idx,
+                   splits ? 1 : DamageForDie(face, color));
+    if (!splits || --cs.pending_split_damage == 0) AdvanceDie(state);
+    ResolveRolledDice(state);
 }
 
 // ----------------------------------------------------------------------
@@ -1144,6 +1355,7 @@ bool StepCombat(::State& state) {
             ComputeLegalRetreatDestinations(state, g.player_id,
                                             cs.retreat_destinations,
                                             cs.retreat_destinations_size);
+            if (g.type == ShipType::STARBASE) cs.retreat_destinations_size = 0;
             return true;
         }
         case CombatState::Phase::engagement_firing: {
@@ -1280,7 +1492,9 @@ bool StepCombat(::State& state) {
                         if (s.occupied_slots_mask != 0) continue;
                         bool has_ship = false;
                         for (const Unit& u : state.unit_registry) {
-                            if (u.sector_id == s.sector_id) {
+                            // Only another faction's Ship removes a disc.
+                            if (u.sector_id == s.sector_id && u.player_id != s.owner_id &&
+                                u.player_id != NPC_PLAYER_ID) {
                                 has_ship = true;
                                 break;
                             }
@@ -1295,6 +1509,27 @@ bool StepCombat(::State& state) {
                             cs.influence_uncontrolled_sectors[
                                 cs.influence_uncontrolled_size++] = s.sector_id;
                         }
+                    }
+                }
+                // ...and every other disc-less Sector with a Ship and no NPC.
+                for (const Unit& u : state.unit_registry) {
+                    if (u.player_id == NPC_PLAYER_ID) continue;
+                    const Sector* s = state.galaxy.FindSectorById(u.sector_id);
+                    if (s == nullptr || s->owner_id != 255) continue;
+                    const SectorDefinition* def = get_sector_definition(s->sector_id);
+                    if (def != nullptr && !def->takes_disc()) continue;
+                    bool skip = false;
+                    for (const Unit& other : state.unit_registry) {
+                        skip |= other.sector_id == u.sector_id && other.player_id == NPC_PLAYER_ID;
+                    }
+                    // Draco may Control a Sector guarded only by Ancients.
+                    skip &= !(IsDraco(state, u.player_id) && OnlyAncients(state, u.sector_id));
+                    for (uint16_t i = 0; i < cs.influence_uncontrolled_size; ++i) {
+                        skip |= cs.influence_uncontrolled_sectors[i] == u.sector_id;
+                    }
+                    if (!skip && cs.influence_uncontrolled_size < kMaxGalaxyCells) {
+                        cs.influence_uncontrolled_sectors[
+                            cs.influence_uncontrolled_size++] = u.sector_id;
                     }
                 }
             }
@@ -1347,22 +1582,32 @@ bool StepCombat(::State& state) {
                     Sector& s = state.galaxy.at(q, r);
                     if (s.sector_id == 0) continue;
                     if (!s.discovery_tile_present) continue;
-                    for (uint8_t p = 0; p < state.players.size(); ++p) {
-                        for (const Unit& u : state.unit_registry) {
-                            if (u.sector_id == s.sector_id && u.player_id == p) {
-                                cs.discovery_decision_sector = s.sector_id;
-                                cs.discovery_decision_player = p;
-                                RevealDiscovery(state, s);
-                                return true;
-                            }
+                    uint8_t claimant = kNoPlayer;
+                    uint32_t earliest = UINT32_MAX;
+                    bool guarded = false;
+                    for (const Unit& u : state.unit_registry) {
+                        if (u.sector_id != s.sector_id) continue;
+                        if (u.player_id == NPC_PLAYER_ID) {
+                            guarded = true;
+                        } else if (u.arrival_order < earliest) {
+                            earliest = u.arrival_order;
+                            claimant = u.player_id;
                         }
                     }
+                    if (s.owner_id < state.players.size()) claimant = s.owner_id;
+                    if (guarded || claimant == kNoPlayer) continue;
+                    cs.discovery_decision_sector = s.sector_id;
+                    cs.discovery_decision_player = claimant;
+                    RevealDiscovery(state, s);
+                    return true;
                 }
             }
             cs.phase = CombatState::Phase::repair;
             return false;
         }
         case CombatState::Phase::repair: {
+            // The last battle's wrecks: no dice or bombardment index survives this.
+            FlushDestroyedShips(state);
             for (size_t i = 0; i < state.unit_registry.size(); ++i) {
                 state.unit_registry[i].damage = 0;
             }

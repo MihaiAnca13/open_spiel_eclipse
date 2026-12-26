@@ -49,7 +49,7 @@ struct Galaxy {
     }
 
     // Cached sector coordinate map for O(1) lookups
-    std::array<HexCoord, 396> sector_coord_map = {};
+    std::array<HexCoord, 400> sector_coord_map = {};
 
     void RebuildSectorCoordMap() {
         sector_coord_map.fill(HexCoord{-128, -128});
@@ -57,7 +57,7 @@ struct Galaxy {
             for (int r = -GALAXY_RADIUS; r <= GALAXY_RADIUS; ++r) {
                 if (!in_galaxy_bounds(q, r)) continue;
                 const Sector& sec = at(q, r);
-                if (sec.sector_id > 0 && sec.sector_id < 396) {
+                if (sec.sector_id > 0 && sec.sector_id < 400) {
                     sector_coord_map[sec.sector_id] = HexCoord{static_cast<int8_t>(q), static_cast<int8_t>(r)};
                 }
             }
@@ -65,7 +65,7 @@ struct Galaxy {
     }
 
     HexCoord FindSectorCoord(uint16_t sector_id) const {
-        if (sector_id == 0 || sector_id >= 396) {
+        if (sector_id == 0 || sector_id >= 400) {
             return HexCoord{-128, -128};
         }
         HexCoord cached = sector_coord_map[sector_id];

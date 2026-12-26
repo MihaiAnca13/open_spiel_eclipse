@@ -27,7 +27,7 @@ namespace open_spiel::eclipse {
         }
 
         // Must have a free ambassador tile slot (rules: tile placed on Rep Track).
-        if (!has_free_ambassador_slot(player)) return false;
+        if (!has_freeable_ambassador_slot(player)) return false;
 
         const MinorSpeciesData& data = MINOR_SPECIES_TABLE[ms_idx];
         if (player.resources.gold < data.cost) return false;
@@ -54,9 +54,9 @@ namespace open_spiel::eclipse {
         // Pay gold cost.
         player.resources.gold -= data.cost;
 
-        // Find a free ambassador slot and place the tile.
-        uint8_t slot = find_free_ambassador_slot(player);
-        if (slot == 255) return false;
+        // Make room for the tile and place it.
+        if (!auto_free_ambassador_slot(state, player_id)) return false;
+        const uint8_t slot = find_free_ambassador_slot(player);
         ReputationSlot& rs = player.reputation_track[slot];
         rs.holds_ambassador = true;
         rs.ambassador_from = 255; // 255 = minor species (not a player)

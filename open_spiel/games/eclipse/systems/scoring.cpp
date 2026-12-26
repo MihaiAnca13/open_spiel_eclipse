@@ -65,17 +65,26 @@ void AddPlayerStaticComponents(PlayerScoreBreakdown& score, const ::Player& play
     score.tech_track_vp += get_tech_track_vp(nano_count);
 
     // 5. DISCOVERY TILES KEPT AS VP
-    score.discovery_vp = static_cast<int16_t>(player.discovery_vp_tiles_kept) * 2;
+    score.discovery_vp += static_cast<int16_t>(player.discovery_vp_tiles_kept) * 2;
 
     // 6. TRAITOR PENALTY CARD
-    score.traitor_vp = player.traitor_held ? -2 : 0;
+    score.traitor_vp =
+        player.traitor_held && player.species_id != Species::RHO_INDI ? -2 : 0;
+
+    if (player.bonus_tiles & kBonusRepTile) {
+        score.discovery_vp += score.reputation_vp / 3;
+    }
+    if (player.species_id == Species::MAGELLAN) {
+        score.species_vp += player.discovery_parts_used;
+    }
 
     // 7. DESCENDANTS OF DRACO SPECIFIC BONUS
     if (player.species_id == Species::DESCENDANTS_OF_DRACO) {
         score.species_vp += active_ancients_count;
     }
 
-    // 8. MINOR SPECIES AMBASSADOR TILES
+    // 8. MINOR SPECIES AMBASSADOR TILES: what each is worth beyond the 1 VP
+    // every ambassador tile already scored above.
     for (uint8_t ms_idx : player.owned_minor_species) {
         const MinorSpeciesData& ms = MINOR_SPECIES_TABLE[ms_idx];
         switch (ms.ability) {
@@ -85,18 +94,18 @@ void AddPlayerStaticComponents(PlayerScoreBreakdown& score, const ::Player& play
                         score.minor_species_vp += 1;
                     }
                 }
+                score.minor_species_vp -= 1;
                 break;
             case MinorSpeciesAbility::VP_PER_AMBASSADOR:
                 score.minor_species_vp +=
-                    static_cast<int16_t>(player.ambassador_tiles_held) + 1;
+                    static_cast<int16_t>(player.ambassador_tiles_held) - 1;
                 break;
             default:
-                score.minor_species_vp += static_cast<int16_t>(ms.end_vp);
+                score.minor_species_vp += static_cast<int16_t>(ms.end_vp) - 1;
                 break;
         }
     }
 
-    // Total absolute compilation
     score.total_vp = score.reputation_vp + score.ambassador_vp + score.sector_vp +
                      score.monolith_vp + score.discovery_vp + score.tech_track_vp +
                      score.traitor_vp + score.species_vp + score.minor_species_vp;
@@ -138,6 +147,17 @@ std::array<PlayerScoreBreakdown, MAX_PLAYERS> compute_all_player_scores(const ::
                 sc.monolith_vp += 3;
             }
             sc.sector_vp += sector.player_warp_portal_vp;
+            const ::Player& holder = state.players[owner];
+            if ((holder.bonus_tiles & kBonusArtifactTile) && def->has_artifact) {
+                sc.discovery_vp += 1;
+            }
+            if (holder.species_id == Species::LYRA) {
+                sc.species_vp += __builtin_popcount(sector.shrines);
+            }
+            if (holder.species_id == Species::EXILES && sector.orbital_built &&
+                ((sector.occupied_slots_mask >> def->slots.size()) & 1)) {
+                sc.species_vp += 1;
+            }
             // Planta Species Bonus (+1 VP per sector owned)
             if (state.players[owner].species_id == Species::PLANTA) {
                 sc.species_vp += 1;

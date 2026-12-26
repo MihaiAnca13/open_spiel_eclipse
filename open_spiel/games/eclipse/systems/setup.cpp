@@ -14,6 +14,7 @@
 #include "../sectors.h"
 #include "../discovery_tiles.h"
 #include "../warped_universe/warped_universe.h"
+#include "actions/explore.h"
 
 namespace {
 
@@ -61,38 +62,93 @@ SetupConfig NormalizeSetupConfig(SetupConfig config) {
 
 namespace {
 
-// The 6 non-Terran species used for the unique-alien draft (each at most once).
-constexpr std::array<Species, 6> kAlienSpecies = {
-    Species::ERIDANI_EMPIRE, Species::HYDRAN_PROGRESS, Species::PLANTA,
-    Species::DESCENDANTS_OF_DRACO, Species::MECHANEMA, Species::ORION_HEGEMONY};
+// Printed Blueprints (bot data/factions.json), in ShipType order.
+struct PrintedShip {
+    uint8_t capacity;
+    int8_t initiative, energy, hull, computer, shield;
+    ShipPartId slots[8];
+};
+
+std::array<PrintedShip, 4> PrintedShips(Species species) {
+    constexpr ShipPartId _ = ShipPartId::NONE, ION = ShipPartId::ION_CANNON,
+        NUS = ShipPartId::NUCLEAR_SOURCE, NUD = ShipPartId::NUCLEAR_DRIVE,
+        HUL = ShipPartId::HULL, ELC = ShipPartId::ELECTRON_COMPUTER,
+        GAS = ShipPartId::GAUSS_SHIELD, TUR = ShipPartId::ION_TURRET_EXILE;
+    std::array<PrintedShip, 4> ships = {{
+        {4, 2, 0, 0, 0, 0, {ION, NUS, NUD}},
+        {6, 1, 0, 0, 0, 0, {ION, _, NUS, NUD, HUL, ELC}},
+        {8, 0, 0, 0, 0, 0, {ION, ION, _, NUS, HUL, NUD, HUL, ELC}},
+        {5, 4, 3, 0, 0, 0, {ION, _, HUL, HUL, ELC}},
+    }};
+    switch (species) {
+        case Species::PLANTA:
+            return {{{3, 0, 2, 0, 1, 0, {ION, NUS, NUD}},
+                     {5, 0, 2, 0, 1, 0, {NUS, ION, _, HUL, NUD}},
+                     {7, 0, 2, 0, 1, 0, {NUS, ION, ION, _, HUL, HUL, NUD}},
+                     {4, 2, 5, 0, 1, 0, {ELC, HUL, ION, HUL}}}};
+        case Species::ORION_HEGEMONY:
+            return {{{4, 3, 1, 0, 0, 0, {ION, NUS, NUD, GAS}},
+                     {6, 2, 2, 0, 0, 0, {ION, GAS, NUS, NUD, HUL, ELC}},
+                     {8, 1, 3, 0, 0, 0, {ION, ION, GAS, NUS, HUL, NUD, HUL, ELC}},
+                     {5, 5, 3, 0, 0, 0, {ION, GAS, HUL, HUL, ELC}}}};
+        case Species::ERIDANI_EMPIRE:
+            for (int i = 0; i < 3; ++i) ships[i].energy = 1;
+            break;
+        case Species::EXILES:
+            // No Starbases: the STARBASE Blueprint is the Orbital's.
+            return {{{4, 2, 0, 0, 0, 0, {ION, NUS, NUD, ELC}},
+                     {6, 1, 0, 0, 0, 0, {ION, ELC, NUS, NUD, HUL, ELC}},
+                     {8, 0, 0, 0, 0, 0, {ION, ION, ELC, NUS, HUL, NUD, HUL, ELC}},
+                     {3, 0, 4, 2, 0, 0, {TUR, ELC, HUL}}}};
+        case Species::RHO_INDI:
+            ships[0].initiative = 3;
+            ships[1].initiative = 2;
+            ships[2] = {};  // no Dreadnoughts
+            for (int i : {0, 1, 3}) ships[i].shield = 1;
+            break;
+        default:
+            break;
+    }
+    return ships;
+}
 
 }  // namespace
 
 void RandomizeSetupForEpisode(std::mt19937_64& rng, SetupConfig& config,
-                              double alien_prob, bool randomize_difficulty,
-                              bool randomize_warped, double warped_prob) {
+                              bool randomize_difficulty,
+                              bool randomize_warped, double warped_prob,
+                              bool randomize_modules) {
     config = NormalizeSetupConfig(config);
 
-    // Race assignment: unique alien draft with Terran as filler. Each alien
-    // species is used at most once; Terran may appear any number of times.
-    std::array<Species, 6> aliens = kAlienSpecies;
-    std::shuffle(aliens.begin(), aliens.end(), rng);
-    std::bernoulli_distribution alien_pick(alien_prob);
-    size_t alien_idx = 0;
+    // Race assignment: uniform draft over every official faction, skipping those
+    // whose double-sided board is already taken.
+    std::array<Species, ALL_SPECIES.size()> pool = ALL_SPECIES;
+    std::shuffle(pool.begin(), pool.end(), rng);
+    uint32_t taken_boards = 0;
+    size_t next = 0;
     for (uint8_t i = 0; i < config.players; ++i) {
-        Species picked = Species::TERRAN_FACTIONS;
-        if (alien_idx < aliens.size() && alien_pick(rng)) {
-            picked = aliens[alien_idx++];
+        while ((taken_boards >> SPECIES_TABLE[static_cast<size_t>(pool[next])].board) & 1) {
+            ++next;
         }
-        config.staged_players[i].species = picked;
+        config.staged_players[i].species = pool[next];
+        taken_boards |= 1u << SPECIES_TABLE[static_cast<size_t>(pool[next])].board;
     }
 
-    if (randomize_difficulty) {
-        static constexpr NPCDifficulty kBots[3] = {NPCDifficulty::EASY,
-                                                   NPCDifficulty::MEDIUM,
-                                                   NPCDifficulty::HARD};
+    if (randomize_difficulty || randomize_modules) {
         std::uniform_int_distribution<int> diff(0, 2);
-        config.npc_difficulty = kBots[diff(rng)];
+        config.npc_difficulty = static_cast<NPCDifficulty>(diff(rng));
+        config.guardian_difficulty = diff(rng);
+        config.ancient_difficulty = diff(rng);
+    }
+
+    if (randomize_modules) {
+        std::bernoulli_distribution coin(0.5);
+        GameOptions& o = config.options;
+        for (bool* flag : {&o.hyperlanes, &o.rift_cannon, &o.community_parts,
+                           &o.community_rep_mod, &o.galactic_events, &o.pass_turn_order}) {
+            *flag = coin(rng);
+        }
+        o.hyperlanes &= config.players == 4;
     }
 
     if (randomize_warped) {
@@ -107,8 +163,13 @@ State InitializeDeterministicSetupState(const SetupConfig& raw_config) {
     State state{};
 
     state.gcds_difficulty = config.npc_difficulty;
-    state.guardian_difficulty = config.npc_difficulty;
-    state.ancient_difficulty = config.npc_difficulty;
+    state.guardian_difficulty = config.guardian_difficulty < 0
+        ? config.npc_difficulty
+        : static_cast<NPCDifficulty>(config.guardian_difficulty);
+    state.ancient_difficulty = config.ancient_difficulty < 0
+        ? config.npc_difficulty
+        : static_cast<NPCDifficulty>(config.ancient_difficulty);
+    state.options = config.options;
 
     state.players.clear();
     for (uint8_t i = 0; i < config.players; ++i) {
@@ -144,6 +205,7 @@ void ResolveInitialSetupRandomness(std::mt19937_64& rng,
     // 1. Populate the tech bag with standard tiles from the TECH_TABLE.
     state.tech_bag.clear();
     for (const auto& tech_def : TECH_TABLE) {
+        if (tech_def.bit == TechBit::RIFT_CANNON && !config.options.rift_cannon) continue;
         for (uint8_t c = 0; c < tech_def.copies; ++c) {
             state.tech_bag.push_back(tech_def.bit);
         }
@@ -191,6 +253,7 @@ void ResolveInitialSetupRandomness(std::mt19937_64& rng,
     // 3.5. Populate and shuffle the discovery tile bag.
     state.discovery_bag.clear();
     for (const auto& tile_def : DISCOVERY_TILE_TABLE) {
+        if (tile_def.discovery == DiscoveryBit::PART_RIFT_CONDUCTOR && !config.options.rift_cannon) continue;
         for (uint8_t c = 0; c < tile_def.copies; ++c) {
             state.discovery_bag.push_back(tile_def.discovery);
         }
@@ -214,14 +277,29 @@ void ResolveInitialSetupRandomness(std::mt19937_64& rng,
 
     // 5. Populate sector bags as bitmasks.
     state.sector_bag_inner = (1U << 10) - 1;
-    state.sector_bag_middle = (1U << 13) - 1;
+    // Galactic Events adds the Nebula (the last Ring II tile).
+    state.sector_bag_middle = (1U << (state.options.galactic_events ? 14 : 13)) - 1;
     state.sector_discard_inner = 0;
     state.sector_discard_middle = 0;
     state.sector_discard_outer = 0;
 
-    std::vector<uint8_t> outer_indices(22);
+    size_t outer_count = 0;
+    while (open_spiel::eclipse::ring_bit_to_sector_id(
+               SectorType::OUTER, static_cast<uint8_t>(outer_count)) != 0) {
+        ++outer_count;
+    }
+    std::vector<uint8_t> outer_indices(outer_count);
     std::iota(outer_indices.begin(), outer_indices.end(), 0);
     std::shuffle(outer_indices.begin(), outer_indices.end(), rng);
+    // Only one of the two Black Holes is used, and none without Galactic Events.
+    const uint16_t unused_black_hole = rng() % 2 ? 396 : 399;
+    const auto excluded = [&](uint8_t bit) {
+        const uint16_t id = open_spiel::eclipse::ring_bit_to_sector_id(SectorType::OUTER, bit);
+        return get_sector_definition(id)->feature != SectorFeature::NONE &&
+               (!state.options.galactic_events || id == unused_black_hole);
+    };
+    outer_indices.erase(std::remove_if(outer_indices.begin(), outer_indices.end(), excluded),
+                        outer_indices.end());
 
     size_t target_outer_tiles = 18;
     if (config.players == 2) target_outer_tiles = 5;
@@ -274,7 +352,7 @@ void ResolveInitialSetupRandomness(std::mt19937_64& rng,
     });
 
     const auto guardian_positions = GuardianPositionIndices(config.players);
-    if (!state.warped_universe && !guardian_positions.empty()) {
+    if (!state.warped_universe && !state.options.hyperlanes && !guardian_positions.empty()) {
         std::vector<uint16_t> guardian_sectors = {271, 272, 273, 274};
         std::shuffle(guardian_sectors.begin(), guardian_sectors.end(), rng);
 
@@ -350,23 +428,26 @@ void FinalizeGameSetup(State& state,
             if (species_data.starting_techs & static_cast<uint64_t>(bit)) {
                 uint64_t b = static_cast<uint64_t>(bit);
                 switch (TECH_TABLE[i].category) {
-                    case TechCategory::RARE:
-                        player.researched_techs_military |= b;
-                        player.researched_techs_grid |= b;
-                        player.researched_techs_nano |= b;
-                        break;
+                    case TechCategory::RARE:  // printed on the Military Track
                     case TechCategory::MILITARY: player.researched_techs_military |= b; break;
                     case TechCategory::GRID:     player.researched_techs_grid |= b; break;
                     case TechCategory::NANO:     player.researched_techs_nano |= b; break;
                 }
             }
         }
+        player.bonus_tiles = 0;
+        player.pending_wild = 0;
+        player.discovery_parts_used = 0;
+        player.mag_disc_used = false;
+        player.shrines_placed = 0;
+        player.pending_discoveries.clear();
+        player.orbital_pending = config.species == Species::EXILES;
         player.colony_ships_total = species_data.starting_colony_ships;
         player.colony_ships_available = species_data.starting_colony_ships;
-        // All cubes start on their respective tracks (index 12 = full track = 0 production).
-        player.resources.gold_prod      = 12;
-        player.resources.science_prod   = 12;
-        player.resources.materials_prod = 12;
+        // One cube on each square valued 3-28: 11 per track, "2" visible.
+        player.resources.gold_prod      = 11;
+        player.resources.science_prod   = 11;
+        player.resources.materials_prod = 11;
         player.reputation_track.clear();
         // Initialize species-specific Reputation Track slots.
         // Empty slots default to holds_ambassador=false with rep_value=NONE.
@@ -380,100 +461,61 @@ void FinalizeGameSetup(State& state,
             });
         }
 
+        // Eridani start with two Reputation Tiles.
+        if (config.species == Species::ERIDANI_EMPIRE) {
+            for (size_t slot = 0; slot < 2 && !state.reputation_tiles.empty(); ++slot) {
+                player.reputation_track[slot].rep_value = state.reputation_tiles.back();
+                state.reputation_tiles.pop_back();
+            }
+        }
+
+        const auto printed = PrintedShips(config.species);
         for (size_t ship_idx = 0; ship_idx < 4; ++ship_idx) {
             Blueprint& blueprint = player.blueprints[ship_idx];
-            ShipType ship_type = static_cast<ShipType>(ship_idx);
-
-            if (config.species == Species::PLANTA) {
-                if (ship_type == ShipType::INTERCEPTOR) blueprint.capacity = 3;
-                else if (ship_type == ShipType::CRUISER) blueprint.capacity = 5;
-                else if (ship_type == ShipType::DREADNOUGHT) blueprint.capacity = 7;
-                else if (ship_type == ShipType::STARBASE) blueprint.capacity = 3;
-            } else {
-                if (ship_type == ShipType::INTERCEPTOR) blueprint.capacity = 4;
-                else if (ship_type == ShipType::CRUISER) blueprint.capacity = 6;
-                else if (ship_type == ShipType::DREADNOUGHT) blueprint.capacity = 8;
-                else if (ship_type == ShipType::STARBASE) blueprint.capacity = 4;
-            }
-
+            const PrintedShip& ship = printed[ship_idx];
+            blueprint.capacity = ship.capacity;
             for (size_t slot = 0; slot < 8; ++slot) {
-                blueprint.slots[slot] = ShipPartId::NONE;
+                blueprint.slots[slot] = ship.slots[slot];
+                blueprint.printed[slot] = ship.slots[slot];
             }
+            blueprint.community = state.options.community_parts;
+            blueprint.muon = false;
             blueprint.base_stats = ShipStats{};
-
-            if (ship_type == ShipType::INTERCEPTOR) {
-                blueprint.base_stats.initiative = 2;
-                blueprint.base_stats.hull = 1;
-                blueprint.slots[0] = ShipPartId::ION_CANNON;
-                blueprint.slots[1] = ShipPartId::NUCLEAR_SOURCE;
-                blueprint.slots[2] = ShipPartId::NUCLEAR_DRIVE;
-            } else if (ship_type == ShipType::CRUISER) {
-                blueprint.base_stats.initiative = 1;
-                blueprint.base_stats.hull = 1;
-                blueprint.slots[0] = ShipPartId::ION_CANNON;
-                blueprint.slots[1] = ShipPartId::ION_CANNON;
-                blueprint.slots[2] = ShipPartId::NUCLEAR_SOURCE;
-                blueprint.slots[3] = ShipPartId::NUCLEAR_DRIVE;
-                blueprint.slots[4] = ShipPartId::HULL;
-                blueprint.slots[5] = ShipPartId::ELECTRON_COMPUTER;
-            } else if (ship_type == ShipType::DREADNOUGHT) {
-                blueprint.base_stats.initiative = 0;
-                blueprint.base_stats.hull = 1;
-                blueprint.slots[0] = ShipPartId::ION_CANNON;
-                blueprint.slots[1] = ShipPartId::ION_CANNON;
-                blueprint.slots[2] = ShipPartId::ION_CANNON;
-                blueprint.slots[3] = ShipPartId::NUCLEAR_SOURCE;
-                blueprint.slots[4] = ShipPartId::NUCLEAR_SOURCE;
-                blueprint.slots[5] = ShipPartId::NUCLEAR_DRIVE;
-                blueprint.slots[6] = ShipPartId::HULL;
-                blueprint.slots[7] = ShipPartId::ELECTRON_COMPUTER;
-            } else if (ship_type == ShipType::STARBASE) {
-                blueprint.base_stats.initiative = 4;
-                blueprint.base_stats.hull = 1;
-                blueprint.slots[0] = ShipPartId::ION_CANNON;
-                blueprint.slots[1] = ShipPartId::ION_CANNON;
-                blueprint.slots[2] = ShipPartId::NUCLEAR_SOURCE;
-                blueprint.slots[3] = ShipPartId::HULL;
-            }
-
-            if (config.species == Species::PLANTA) {
-                blueprint.base_stats.initiative -= 1;
-                blueprint.base_stats.computer += 1;
-                blueprint.base_stats.energy_net += 1;
-            } else if (config.species == Species::ORION_HEGEMONY) {
-                blueprint.base_stats.initiative += 1;
-                if (ship_type != ShipType::STARBASE) {
-                    blueprint.base_stats.energy_net += 1;
-                }
-            } else if (config.species == Species::ERIDANI_EMPIRE) {
-                if (ship_type != ShipType::STARBASE) {
-                    blueprint.base_stats.energy_net += 1;
-                }
-            }
-
+            blueprint.base_stats.initiative = ship.initiative;
+            blueprint.base_stats.energy_net = ship.energy;
+            blueprint.base_stats.hull = ship.hull;
+            blueprint.base_stats.computer = ship.computer;
+            blueprint.base_stats.shield = ship.shield;
             blueprint.recompute();
         }
     }
 
     // 2. Place player starting sectors and spawn their starting ships.
-    // Each alien species has a unique home sector, but several players may be
-    // Terran Factions — they must occupy distinct home tiles, otherwise a shared
-    // sector_id collides in every sector_id-keyed lookup (anchors, ships, claim).
+    // Several seats may be the generic "Terran Factions": they take the Terran
+    // homes nobody else claims, since sector ids must be unique.
     static const uint16_t kTerranHomeSectors[] = {221, 223, 225, 227, 229, 231};
-    constexpr size_t kTerranHomeCount =
-        sizeof(kTerranHomeSectors) / sizeof(kTerranHomeSectors[0]);
-    size_t terran_seen = 0;
-    const auto player_positions = PlayerPositionIndices(player_count);
+    uint32_t homes_taken = 0;  // bit = home sector - 221
+    for (size_t i = 0; i < player_count; ++i) {
+        const Species species = state.players[i].species_id;
+        if (species != Species::TERRAN_FACTIONS) {
+            homes_taken |= 1u << (SPECIES_TABLE[static_cast<size_t>(species)].starting_sector - 221);
+        }
+    }
+    // Hyperlane homes are the bot's 203, 205, 209 and 211.
+    const auto player_positions = state.options.hyperlanes
+        ? std::vector<size_t>{5, 4, 2, 1}
+        : PlayerPositionIndices(player_count);
     for (size_t i = 0; i < player_count; ++i) {
         const Player& player = state.players[i];
-        const SpeciesData& species_data =
-            SPECIES_TABLE[static_cast<size_t>(player.species_id)];
-        uint16_t start_sector_id = species_data.starting_sector;
+        uint16_t start_sector_id =
+            SPECIES_TABLE[static_cast<size_t>(player.species_id)].starting_sector;
         if (player.species_id == Species::TERRAN_FACTIONS) {
-            if (terran_seen < kTerranHomeCount) {
-                start_sector_id = kTerranHomeSectors[terran_seen];
+            for (uint16_t home : kTerranHomeSectors) {
+                if ((homes_taken >> (home - 221)) & 1) continue;
+                start_sector_id = home;
+                break;
             }
-            ++terran_seen;
+            homes_taken |= 1u << (start_sector_id - 221);
         }
         const SectorDefinition* sector_def = get_sector_definition(start_sector_id);
         const HexCoord coord = kBalancedPositions[player_positions[i]];
@@ -513,21 +555,25 @@ void FinalizeGameSetup(State& state,
             .points = sector_def ? sector_def->points : static_cast<uint8_t>(3),
             .occupied_slots_mask = start_mask,
             .discovery_tile_present = false,
-            .orbital_built = false,
+            .orbital_built = player.species_id == Species::EXILES,
             .monolith_built = false,
         };
+        mutable_player.home_sector = start_sector_id;
 
         ShipType starting_ship = ShipType::INTERCEPTOR;
         if (player.species_id == Species::ORION_HEGEMONY) {
             starting_ship = ShipType::CRUISER;
         }
-        state.unit_registry.push_back(Unit{
-            .player_id = player.id,
-            .type = starting_ship,
-            .sector_id = start_sector_id,
-            .damage = 0,
-            .arrival_order = state.AllocateArrivalOrder(),
-        });
+        const int starting_ships = player.species_id == Species::RHO_INDI ? 2 : 1;
+        for (int ship = 0; ship < starting_ships; ++ship) {
+            state.unit_registry.push_back(Unit{
+                .player_id = player.id,
+                .type = starting_ship,
+                .sector_id = start_sector_id,
+                .damage = 0,
+                .arrival_order = state.AllocateArrivalOrder(),
+            });
+        }
     }
     state.galaxy.RebuildSectorCoordMap();
 }

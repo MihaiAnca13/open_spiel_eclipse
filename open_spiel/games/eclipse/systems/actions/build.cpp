@@ -93,18 +93,21 @@ namespace open_spiel::eclipse
 
     uint8_t calculate_build_cost(const ::Player& player, const BuildType type)
     {
-        // Check if the species is Mechanema for discount structures
-        bool is_mechanema = (player.species_id == Species::MECHANEMA);
+        // Printed costs.
+        const bool mec = player.species_id == Species::MECHANEMA;
+        const bool rho = player.species_id == Species::RHO_INDI;
 
         int16_t cost;
         switch (type)
         {
-        case BuildType::INTERCEPTOR: cost = is_mechanema ? 2 : 3; break;
-        case BuildType::CRUISER:     cost = is_mechanema ? 4 : 5; break;
-        case BuildType::DREADNOUGHT: cost = is_mechanema ? 7 : 8; break;
-        case BuildType::STARBASE:    cost = is_mechanema ? 2 : 3; break;
-        case BuildType::ORBITAL:     cost = is_mechanema ? 3 : 4; break;
-        case BuildType::MONOLITH:    cost = is_mechanema ? 8 : 10; break;
+        case BuildType::INTERCEPTOR: cost = mec ? 2 : rho ? 4 : 3; break;
+        case BuildType::CRUISER:     cost = mec ? 4 : rho ? 6 : 5; break;
+        case BuildType::DREADNOUGHT: cost = mec ? 7 : 8; break;
+        case BuildType::STARBASE:    cost = mec ? 2 : rho ? 4 : 3; break;
+        case BuildType::ORBITAL:
+            cost = mec ? 3 : player.species_id == Species::EXILES ? 5 : 4;
+            break;
+        case BuildType::MONOLITH:    cost = mec ? 8 : 10; break;
         default: return 255;
         }
 
@@ -155,7 +158,10 @@ namespace open_spiel::eclipse
         switch (type)
         {
         case BuildType::STARBASE:
-            if (!player.has_tech(TechBit::STARBASE)) return false;
+            if (player.species_id == Species::EXILES || !player.has_tech(TechBit::STARBASE)) return false;
+            break;
+        case BuildType::DREADNOUGHT:
+            if (player.species_id == Species::RHO_INDI) return false;
             break;
         case BuildType::ORBITAL:
             if (!player.has_tech(TechBit::ORBITAL)) return false;

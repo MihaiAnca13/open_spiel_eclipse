@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "open_spiel/games/eclipse/action_ids.h"
 #include "open_spiel/games/eclipse/observation.h"
 #include "open_spiel/games/eclipse/systems/actions/explore.h"
 #include "open_spiel/games/eclipse/systems/actions/research.h"
@@ -132,11 +133,6 @@ std::vector<Species> EpisodeSpecies(const State& state) {
   return species;
 }
 
-constexpr std::array<Species, 6> kTestAlienSpecies = {
-    Species::ERIDANI_EMPIRE, Species::HYDRAN_PROGRESS, Species::PLANTA,
-    Species::DESCENDANTS_OF_DRACO, Species::MECHANEMA,
-    Species::ORION_HEGEMONY};
-
 void SetupRandomizationTest() {
   // (1) Determinism: same game string + seed draws the same assignment.
   auto g1 = LoadRandomizedEclipseGame(4, 42, true, false, false);
@@ -152,40 +148,29 @@ void SetupRandomizationTest() {
     SPIEL_CHECK_EQ(assn1[p], assn2[p]);
   }
 
-  // (2) Within one episode: alien species are unique (no repeats on two
-  // seats); Terran may repeat (with-replacement filler).
-  std::set<Species> aliens_seen;
-  int terran_count = 0;
-  for (Species species : EpisodeSpecies(*s1)) {
-    if (species == Species::TERRAN_FACTIONS) {
-      ++terran_count;
-    } else {
-      SPIEL_CHECK_TRUE(aliens_seen.insert(species).second);
-    }
-  }
-  SPIEL_CHECK_LE(terran_count, 4);
-  SPIEL_CHECK_EQ(aliens_seen.size() + terran_count, 4);
-
-  // (3) Variety: distinct race assignments across different seeds, including
-  // at least one all-Terran assignment (aliens are optional per-seat).
+  // (2) Within one episode: one faction per double-sided board.
+  // (3) Variety across seeds, Terrans and the other factions both appearing.
   std::set<std::vector<Species>> assignments;
-  for (uint64_t seed = 0; seed < 16; ++seed) {
+  std::set<Species> seen;
+  for (uint64_t seed = 0; seed < 64; ++seed) {
     auto g = LoadRandomizedEclipseGame(4, seed, true, false, false);
     auto st = g->NewInitialState();
     st->ApplyAction(0);
     const auto assn = EpisodeSpecies(*st);
+    std::set<uint8_t> boards;
     for (Species species : assn) {
-      SPIEL_CHECK_TRUE(std::find(kTestAlienSpecies.begin(),
-                                 kTestAlienSpecies.end(), species) !=
-                       kTestAlienSpecies.end() ||
-                       species == Species::TERRAN_FACTIONS);
+      SPIEL_CHECK_TRUE(
+          boards.insert(SPECIES_TABLE[static_cast<size_t>(species)].board).second);
+      seen.insert(species);
     }
     assignments.insert(assn);
   }
-  SPIEL_CHECK_GE(assignments.size(), 5);
+  SPIEL_CHECK_GE(assignments.size(), 60);
+  SPIEL_CHECK_EQ(seen.size(), ALL_SPECIES.size());
 
   // (4) NPC difficulty randomization covers all three levels.
   std::set<NPCDifficulty> difficulties;
+  bool types_differ = false;
   for (uint64_t seed = 0; seed < 24; ++seed) {
     auto g = LoadRandomizedEclipseGame(4, seed, false, true, false);
     auto st = g->NewInitialState();
@@ -193,12 +178,10 @@ void SetupRandomizationTest() {
     auto* es = dynamic_cast<EclipseState*>(st.get());
     SPIEL_CHECK_TRUE(es != nullptr);
     difficulties.insert(es->RawState().gcds_difficulty);
-    SPIEL_CHECK_EQ(es->RawState().guardian_difficulty,
-                   es->RawState().gcds_difficulty);
-    SPIEL_CHECK_EQ(es->RawState().ancient_difficulty,
-                   es->RawState().gcds_difficulty);
+    types_differ |= es->RawState().guardian_difficulty != es->RawState().gcds_difficulty;
   }
   SPIEL_CHECK_EQ(difficulties.size(), 3);
+  SPIEL_CHECK_TRUE(types_differ);  // each AI type is drawn on its own
 
   // (5) Warped-universe randomization flips between both values.
   std::set<bool> warped_values;
@@ -241,7 +224,7 @@ void RandomSimulationAndSerializationTest() {
 }
 
 void SeededRandomWipeoutsStillAdvanceRoundsTest() {
-  // Uniform random play usually bankrupts every seat early. Even then, round
+  // Uniform random play bankrupts many seats early. Even then, round
   // progression must not stall or fall through to the move-count safety cap.
   for (int seed = 0; seed < 30; ++seed) {
     auto game = LoadEclipseGame(4, seed);
@@ -263,13 +246,8 @@ void SeededRandomWipeoutsStillAdvanceRoundsTest() {
 
     const auto* eclipse_state = dynamic_cast<const EclipseState*>(state.get());
     SPIEL_CHECK_TRUE(eclipse_state != nullptr);
-    const int survivors = std::count_if(
-        eclipse_state->RawState().players.begin(),
-        eclipse_state->RawState().players.end(),
-        [](const ::Player& player) { return !player.eliminated; });
     SPIEL_CHECK_LT(state->MoveNumber(), cap);
     SPIEL_CHECK_EQ(eclipse_state->RawState().current_round, 9);
-    SPIEL_CHECK_EQ(survivors, 0);
   }
 }
 
@@ -626,20 +604,16 @@ void ExploreAndMovePinningStarbaseTest() {
   sec.owner_id = 255;  // uncontrolled
   sec.coords = {2, 0};
 
-  // 1. Starbase is not counted as a ship for pinning:
-  // Add 1 friendly ship and 1 enemy STARBASE.
-  // The Starbase does not pin the friendly ship, so the friendly ship is UNPINNED.
+  // 1. Starbases are Ships: an enemy one pins, a friendly one can be the pinned one.
   s.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 201, 0});
   s.unit_registry.push_back(Unit{1, ShipType::STARBASE, 201, 0});
+  SPIEL_CHECK_FALSE(is_explore_anchor(s, 0, sec));
+  s.unit_registry.push_back(Unit{0, ShipType::STARBASE, 201, 0});
   SPIEL_CHECK_TRUE(is_explore_anchor(s, 0, sec));
 
-  // Add 1 friendly STARBASE and 1 enemy Ship.
-  // The friendly Starbase does not absorb pinning, so the friendly ship is PINNED.
   s.unit_registry.clear();
   s.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 201, 0});
-  s.unit_registry.push_back(Unit{0, ShipType::STARBASE, 201, 0});
   s.unit_registry.push_back(Unit{1, ShipType::INTERCEPTOR, 201, 0});
-  SPIEL_CHECK_FALSE(is_explore_anchor(s, 0, sec));
 
   // 2. Check that collect_explore_zones / legal_explore_zones respects pinning:
   // If the player only has a pinned ship in the sector, legal_explore_zones should NOT list adjacent zones.
@@ -952,6 +926,7 @@ void ResearchAncientLabsDrawsAndResolvesDiscoveryTest() {
     s.discovery_bag.push_back(DiscoveryBit::RESOURCES_6_MATERIALS);
 
     SPIEL_CHECK_TRUE(research_tech(s, 0, ancient_labs, TechCategory::GRID));
+    TakeHomeDiscovery(s, 0, /*take_reward=*/true);
     SPIEL_CHECK_EQ(player.resources.materials, 6);
     SPIEL_CHECK_EQ(s.discovery_bag.size(), 0);
     SPIEL_CHECK_TRUE(s.current_revealed_discovery == DiscoveryBit::NONE);
@@ -971,6 +946,7 @@ void ResearchAncientLabsDrawsAndResolvesDiscoveryTest() {
     home.coords = {0, 0};
 
     SPIEL_CHECK_TRUE(research_tech(s, 0, ancient_labs, TechCategory::GRID));
+    TakeHomeDiscovery(s, 0, /*take_reward=*/true);
     SPIEL_CHECK_TRUE(home.monolith_built);
     SPIEL_CHECK_EQ(player.discovery_vp_tiles_kept, 0);
   }
@@ -984,6 +960,7 @@ void ResearchAncientLabsDrawsAndResolvesDiscoveryTest() {
     s.discovery_bag.push_back(DiscoveryBit::ANCIENT_MONOLITH);
 
     SPIEL_CHECK_TRUE(research_tech(s, 0, ancient_labs, TechCategory::GRID));
+    TakeHomeDiscovery(s, 0, /*take_reward=*/true);
     SPIEL_CHECK_EQ(player.discovery_vp_tiles_kept, 1);
   }
 }
@@ -1640,10 +1617,11 @@ void ReactionTurnAndBonusActionTest() {
   const uint8_t second_player = state->CurrentPlayer();
   SPIEL_CHECK_NE(second_player, first_player);
 
-  // MOVE is always an Action choice with an available influence disc. With no
-  // legal destination it completes immediately and returns the turn to the
-  // passed player, who may then react.
-  state->ApplyAction(FindLegalAction(*state, "MOVE"));
+  // MOVE is not offered with nothing to move; any finished Action returns the
+  // turn to the passed player, who may then react.
+  SPIEL_CHECK_FALSE(HasLegalAction(*state, "MOVE"));
+  state->ApplyAction(FindLegalAction(*state, "RESEARCH"));
+  state->ApplyAction(FindLegalAction(*state, "RESEARCH_STOP"));
   SPIEL_CHECK_EQ(state->CurrentPlayer(), first_player);
   SPIEL_CHECK_TRUE(HasLegalAction(*state, "REACTION_BUILD"));
   SPIEL_CHECK_TRUE(HasLegalAction(*state, "TRADE_GOLD_TO_SCIENCE"));
@@ -1653,9 +1631,11 @@ void ReactionTurnAndBonusActionTest() {
 
   state->ApplyAction(FindLegalAction(*state, "REACTION_BUILD"));
   SPIEL_CHECK_EQ(raw.players[first_player].disks_on_reactions, 1);
-  ::Player without_reaction_disc = raw.players[first_player];
+  ::Player with_reaction_disc = raw.players[first_player];
+  with_reaction_disc.disks_on_actions += 3;  // past the free spaces
+  ::Player without_reaction_disc = with_reaction_disc;
   without_reaction_disc.disks_on_reactions = 0;
-  SPIEL_CHECK_GT(PlayerUpkeepCost(raw.players[first_player]),
+  SPIEL_CHECK_GT(PlayerUpkeepCost(with_reaction_disc),
                  PlayerUpkeepCost(without_reaction_disc));
   SPIEL_CHECK_TRUE(HasLegalAction(*state, "TRADE_GOLD_TO_SCIENCE"));
   state->ApplyAction(FindLegalAction(*state, "TRADE_GOLD_TO_SCIENCE"));
@@ -1700,8 +1680,7 @@ void StrictMainActionFilteringTest() {
   SPIEL_CHECK_TRUE(std::find(names.begin(), names.end(), "RESEARCH") == names.end());
   SPIEL_CHECK_TRUE(std::find(names.begin(), names.end(), "BUILD") == names.end());
   SPIEL_CHECK_TRUE(std::find(names.begin(), names.end(), "INFLUENCE") == names.end());
-  // MOVE is always offered when the player has an action disc; the action
-  // becomes a no-op (no disc spent, turn advances) when nothing can move.
+  SPIEL_CHECK_TRUE(std::find(names.begin(), names.end(), "MOVE") == names.end());
 }
 
 void UpkeepRoundFlowTest() {
@@ -1765,7 +1744,7 @@ void UpkeepAbandonSectorTest() {
   raw.players[0].resources.gold_prod = 12;
   raw.players[0].resources.science_prod = 5;
   raw.players[0].resources.materials_prod = 5;
-  raw.players[0].disks_on_sectors = 2;
+  raw.players[0].disks_on_sectors = 3;
   raw.players[0].disks_on_actions = 0;
   raw.players[0].has_passed = true;
   raw.players[1].has_passed = true;
@@ -1782,7 +1761,7 @@ void UpkeepAbandonSectorTest() {
 
   SPIEL_CHECK_EQ(sector.owner_id, 255);
   SPIEL_CHECK_EQ(sector.occupied_slots_mask, 0);
-  SPIEL_CHECK_EQ(raw.players[0].disks_on_sectors, 1);
+  SPIEL_CHECK_EQ(raw.players[0].disks_on_sectors, 2);
   SPIEL_CHECK_EQ(raw.players[0].resources.materials_prod, 6);
   SPIEL_CHECK_TRUE(raw.upkeep_state.step == UpkeepState::Step::bankruptcy);
   SPIEL_CHECK_NE(FindActionByName(*state, "UPKEEP_PAY_DONE"), -1);
@@ -3200,13 +3179,19 @@ void DiscoveryWarpPortalCannotRelocateTest() {
 }
 
 void DiscoveryMuonSourceTest() {
-  // MUON_SOURCE gives +2 gold AND a ship part.
+  // MUON_SOURCE is only a ship part (no money), attached outside the grid.
   ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
   PrepareExploreDiscovery(s, DiscoveryBit::MUON_SOURCE);
 
   resolve_explore_discovery(s, 0, /*take_reward=*/true);
-  SPIEL_CHECK_EQ(s.players[0].resources.gold, 2);
+  SPIEL_CHECK_EQ(s.players[0].resources.gold, 0);
   SPIEL_CHECK_TRUE(s.explore_state.phase == ExplorePhase::discovery_upgrade);
+  s.players[0].blueprints[0].capacity = 4;
+  Blueprint bp = s.players[0].blueprints[0];
+  SPIEL_CHECK_TRUE(execute_upgrade(s, 0, ShipType::INTERCEPTOR, 0,
+                                   ShipPartId::MUON_SOURCE, /*is_free_immediate=*/true));
+  SPIEL_CHECK_TRUE(s.players[0].blueprints[0].slots[0] == bp.slots[0]);
+  SPIEL_CHECK_TRUE(s.players[0].blueprints[0].muon);
   SPIEL_CHECK_EQ(s.explore_state.discovered_part, static_cast<uint8_t>(ShipPartId::MUON_SOURCE));
 
   // Player chooses to store it
@@ -3270,12 +3255,307 @@ void DiscoveryAncientFallbackTest() {
 }
 
 void DiscoveryVariableVpTest() {
-  // VP_PER_3REP and VP_PER_ARTIFACT count as a kept 2 VP tile for now.
+  // Scored at game end: 1 VP per 3 Reputation VP, 1 per Controlled Artifact.
   ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
   PrepareExploreDiscovery(s, DiscoveryBit::VP_PER_3REP);
-
   resolve_explore_discovery(s, 0, /*take_reward=*/true);
-  SPIEL_CHECK_EQ(s.players[0].discovery_vp_tiles_kept, 1);
+  SPIEL_CHECK_EQ(s.players[0].discovery_vp_tiles_kept, 0);
+  SPIEL_CHECK_EQ(s.players[0].bonus_tiles, kBonusRepTile);
+}
+
+// ── Faction rules and fixed bugs ─────────────────────────────────────────────
+
+void OuterSectorBagHoldsOnlyRealTilesTest() {
+  for (int seed = 0; seed < 8; ++seed) {
+    auto state = LoadEclipseGame(4, seed)->NewInitialState();
+    state->ApplyAction(0);
+    const ::State& s = static_cast<EclipseState*>(state.get())->RawState();
+    SPIEL_CHECK_EQ(__builtin_popcount(s.sector_bag_outer), 14);
+    for (int bit = 0; bit < 32; ++bit) {
+      if ((s.sector_bag_outer >> bit) & 1) {
+        SPIEL_CHECK_NE(ring_bit_to_sector_id(SectorType::OUTER, bit), 0);
+      }
+    }
+  }
+}
+
+void TerranHomesAreDistinctTest() {
+  auto state = LoadEclipseGame(4, 1)->NewInitialState();
+  state->ApplyAction(0);
+  const ::State& s = static_cast<EclipseState*>(state.get())->RawState();
+  std::set<uint16_t> homes;
+  for (const ::Player& p : s.players) homes.insert(p.home_sector);
+  SPIEL_CHECK_EQ(homes.size(), 4);
+  SPIEL_CHECK_EQ(s.players[0].blueprints[0].base_stats.hull, 0);
+}
+
+void CombatVolleyRollsAllDiceBeforeAssigningTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  CombatState& cs = s.combat_state;
+  cs.pending_target_group_player = 0;
+  cs.pending_target_group_type = ShipType::INTERCEPTOR;
+  cs.pending_die_count = 2;
+  cs.pending_die_index = 0;
+  ResolveCombatDie(s, 6);
+  SPIEL_CHECK_EQ(cs.pending_die_index, 0);
+  SPIEL_CHECK_EQ(NextUnrolledDie(cs), 1);
+}
+
+void DestroyedShipsLeaveTheRegistryAfterCombatTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  s.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, kGraveyardSectorId, 0});
+  s.combat_state.phase = CombatState::Phase::repair;
+  advance_combat_state(s);
+  SPIEL_CHECK_EQ(s.unit_registry.size(), 0);
+}
+
+void RareTechDiscountAndEconomyTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  ::Player& player = s.players[0];
+  player.researched_techs_grid = static_cast<uint64_t>(TechBit::ABSORPTION_SHIELD);  // bit > 31
+  SPIEL_CHECK_EQ(get_track_tile_count(player, TechCategory::GRID), 1);
+  player.resources.gold_prod = 10;  // the starting 11 less the home cube
+  SPIEL_CHECK_EQ(PlayerIncome(player), 3);
+  player.disks_on_sectors = 1;
+  SPIEL_CHECK_EQ(player.available_influence_discs(), 12);
+  SPIEL_CHECK_EQ(PlayerUpkeepCost(player), 0);
+  player.disks_on_actions = 2;
+  SPIEL_CHECK_EQ(PlayerUpkeepCost(player), 1);
+}
+
+void RemovingAPartRestoresThePrintedOneTest() {
+  auto state = LoadEclipseGame(4, 1)->NewInitialState();
+  state->ApplyAction(0);
+  ::State s = static_cast<EclipseState*>(state.get())->RawState();
+  s.players[0].parts_inventory.push_back(ShipPartId::ION_TURRET);
+  Blueprint& bp = s.players[0].blueprints[0];
+  bp.slots[0] = ShipPartId::HULL;  // over the printed Ion Cannon
+  SPIEL_CHECK_TRUE(execute_upgrade(s, 0, ShipType::INTERCEPTOR, 0, ShipPartId::NONE, false));
+  SPIEL_CHECK_TRUE(bp.slots[0] == ShipPartId::ION_CANNON);
+}
+
+void CombatPhaseOffersEveryDisclessSectorTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  s.turn_order[0] = 0;
+  Sector& sector = s.galaxy.at(1, 0);
+  sector.sector_id = 306;
+  sector.owner_id = 255;
+  s.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 306, 0});
+  s.combat_state.phase = CombatState::Phase::influence_sectors;
+  advance_combat_state(s);
+  SPIEL_CHECK_EQ(s.combat_state.influence_decision_sector, 306);
+}
+
+void ExilesPlaceTheirOrbitalCubeFirstTest() {
+  const auto game = LoadGame("eclipse(players=2,species_p0=The Exiles)");
+  auto state = game->NewInitialState();
+  state->ApplyAction(0);
+  SPIEL_CHECK_EQ(state->CurrentPlayer(), 0);
+  SPIEL_CHECK_EQ(state->LegalActions().size(), 2);  // Money or Science
+  state->ApplyAction(state->LegalActions()[0]);
+  const ::Player& player = static_cast<EclipseState*>(state.get())->RawState().players[0];
+  SPIEL_CHECK_EQ(player.colony_ships_available, 3);
+  SPIEL_CHECK_FALSE(player.orbital_pending);
+}
+
+void SetupOptionsTest() {
+  const auto game = LoadGame("eclipse(players=4,hyperlanes=true,community_parts=true)");
+  auto state = game->NewInitialState();
+  state->ApplyAction(0);
+  const ::State& s = static_cast<EclipseState*>(state.get())->RawState();
+  SPIEL_CHECK_TRUE(s.players[0].blueprints[0].community);
+  SPIEL_CHECK_FALSE(IsExplorableSlot(s, 1, -1));  // position 101 does not exist
+  SPIEL_CHECK_TRUE(IsExplorableSlot(s, 6, 0));   // outer sectors branch freely
+  const AdjacencyResult lane = GetAdjacency(s, HexCoord{0, 0}, 1);
+  SPIEL_CHECK_FALSE(lane.to.q == 1 && lane.to.r == -1);  // the centre's lane leads to 106
+}
+
+void NebulaSplitsIntoThreeSubsectorsTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  s.options.galactic_events = true;
+  s.explore_state.phase = ExplorePhase::choose_rotation;
+  s.explore_state.player_id = 0;
+  s.explore_state.selected_sector_id = 295;
+  s.explore_state.zone_q = 2;
+  s.explore_state.zone_r = 0;
+  SPIEL_CHECK_TRUE(apply_explore_rotation(s, 0, 0));
+  // Edge 0 of the hex belongs to Subsector b, and its neighbour links back.
+  const AdjacencyResult back = GetAdjacency(s, HexCoord{3, 0}, 3);
+  SPIEL_CHECK_EQ(s.galaxy.at(back.to.q, back.to.r).sector_id, 296);
+  const AdjacencyResult out = GetAdjacency(s, back.to, 0);
+  SPIEL_CHECK_EQ(out.to.q, 3);
+  SPIEL_CHECK_EQ(out.to.r, 0);
+  SPIEL_CHECK_FALSE(claim_explore_control(s, 0, true) && s.galaxy.at(2, 0).owner_id == 0);
+}
+
+// A started 4-player game with Galactic Events, and its raw state.
+std::unique_ptr<open_spiel::State> NewGalacticGame(std::shared_ptr<const Game>* game) {
+  *game = LoadGame("eclipse(players=4,galactic_events=true)");
+  auto state = (*game)->NewInitialState();
+  state->ApplyAction(0);
+  return state;
+}
+
+bool Offers(const open_spiel::State& state, Action action) {
+  const std::vector<Action> legal = state.LegalActions();
+  return std::find(legal.begin(), legal.end(), action) != legal.end();
+}
+
+void PlaceTile(::State& s, int q, int r, uint16_t id, uint8_t owner) {
+  Sector& cell = s.galaxy.at(q, r);
+  cell = Sector{};
+  cell.sector_id = id;
+  cell.owner_id = owner;
+  cell.coords = HexCoord{static_cast<int8_t>(q), static_cast<int8_t>(r)};
+  if (owner < s.players.size()) ++s.players[owner].disks_on_sectors;
+  s.galaxy.RebuildSectorCoordMap();
+}
+
+void PulsarForgetsOnLostControlTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  const uint8_t p = s.current_player;
+  s.players[p].resources.materials = 40;
+  PlaceTile(s, 0, 3, 393, p);
+  SPIEL_CHECK_FALSE(Offers(*state, action_pulsar_start + 1));  // Move comes first
+  SPIEL_CHECK_TRUE(Offers(*state, action_pulsar_start));
+  state->ApplyAction(action_pulsar_start);
+  SPIEL_CHECK_EQ(s.pulsar_user[0], p);
+  s.galaxy.at(0, 3).owner_id = 255;
+  state->ApplyAction(state->LegalActions()[0]);
+  SPIEL_CHECK_EQ(s.pulsar_user[0], 255);
+}
+
+void BlackHoleDieAndReturnTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  const uint8_t p = s.current_player;
+  PlaceTile(s, 1, 0, 102, 255);
+  PlaceTile(s, 0, 3, 396, 255);
+  s.unit_registry.push_back(Unit{p, ShipType::INTERCEPTOR, 396, 0, 1});
+  s.black_hole_unit = static_cast<uint8_t>(s.unit_registry.size() - 1);
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::black_hole_roll);
+  state->ApplyAction(4);  // gone for two rounds
+  const Unit& ship = es->RawState().unit_registry.back();
+  SPIEL_CHECK_EQ(ship.sector_id, BLACK_HOLE_SECTOR);
+  SPIEL_CHECK_EQ(ship.return_round, 3);
+  es->MutableRawState().current_round = 3;
+  es->MutableRawState().current_player = p;
+  const Action back = action_black_hole_start + hex_to_index(1, 0);
+  SPIEL_CHECK_EQ(state->LegalActions(), std::vector<Action>{back});
+  state->ApplyAction(back);
+  SPIEL_CHECK_EQ(es->RawState().unit_registry.back().sector_id, 102);
+  SPIEL_CHECK_EQ(es->RawState().current_player, p);  // the turn's action remains
+}
+
+void SupernovaExplodesBelowRoundTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  PlaceTile(s, 0, 3, 397, 0);
+  s.current_round = 7;
+  s.current_phase = RoundPhase::CLEANUP;
+  const int discs = s.players[0].disks_on_sectors;
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::supernova_roll);
+  SPIEL_CHECK_EQ(state->ChanceOutcomes().size(), 36);
+  state->ApplyAction(0);  // two misses
+  SPIEL_CHECK_EQ(es->RawState().galaxy.at(0, 3).sector_id, 390);
+  SPIEL_CHECK_EQ(es->RawState().players[0].disks_on_sectors, discs - 1);
+}
+
+void CommunityRepModCapsDrawnValueTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  s.options.community_rep_mod = true;
+  s.combat_state.rep_draw_target = 1;
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::reputation_draw);
+  SPIEL_CHECK_EQ(state->LegalActions(), std::vector<Action>{0});  // only 1 VP tiles
+}
+
+void PassingOrderSetsNextRoundTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  for (uint8_t p : {2, 1, 3, 0}) {
+    s.current_player = p;
+    state->ApplyAction(action_pass);
+  }
+  for (int i = 0; i < 200 && s.current_round == 1; ++i) {
+    state->ApplyAction(state->LegalActions()[0]);
+  }
+  SPIEL_CHECK_EQ(s.current_round, 2);
+  SPIEL_CHECK_EQ(s.turn_order[0], 2);
+  SPIEL_CHECK_EQ(s.turn_order[1], 1);
+  SPIEL_CHECK_EQ(s.turn_order[2], 3);
+  SPIEL_CHECK_EQ(s.turn_order[3], 0);
+}
+
+void MinorSpeciesVpCountsTilesOnceTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  s.players[0].ambassador_tiles_held = 2;
+  s.players[0].owned_minor_species.push_back(2);  // 1 VP per ambassador
+  s.players[0].owned_minor_species.push_back(4);  // worth 3
+  SPIEL_CHECK_EQ(compute_player_score(s, 0).total_vp, 2 + 1 + 2);
+}
+
+void MagellanColonyShipAndFourthTechTest() {
+  ::State s = MakeSinglePlayerState(Species::MAGELLAN);
+  ::Player& player = s.players[0];
+  player.resources.science = 40;
+  s.discovery_bag.push_back(DiscoveryBit::RESOURCES_6_MATERIALS);
+  for (TechBit bit : {TechBit::NEUTRON_BOMBS, TechBit::STARBASE,
+                      TechBit::PLASMA_CANNON, TechBit::PHASE_SHIELD}) {
+    s.add_to_tech_tray(bit);
+    SPIEL_CHECK_TRUE(research_tech(s, 0, FindTechDef(bit),
+                                   TechCategory::MILITARY));
+  }
+  SPIEL_CHECK_TRUE(player.mag_disc_used);
+  TakeHomeDiscovery(s, 0, /*take_reward=*/true);
+  SPIEL_CHECK_EQ(player.resources.materials, 6);
+}
+
+void LyraShrinesGrantWormholeGeneratorTest() {
+  ::State s = MakeSinglePlayerState(Species::LYRA);
+  ::Player& player = s.players[0];
+  player.resources.gold = player.resources.science = 30;
+  player.resources.materials = 30;
+  const int cell = hex_to_index(1, 0);
+  Sector& sector = s.galaxy.at(1, 0);
+  sector.sector_id = 1;  // Galactic Centre: money, science and gray planets
+  sector.owner_id = 0;
+  SPIEL_CHECK_TRUE(can_place_shrine(s, 0, 0, /*gray=*/false, cell));
+  place_shrine(s, 0, 0, false, cell);
+  SPIEL_CHECK_FALSE(can_place_shrine(s, 0, 4, false, cell));  // one per kind
+  player.shrines_placed = 7;
+  SPIEL_CHECK_TRUE(player.has_wormhole_generator());
+}
+
+void ExilesPopulatedOrbitalIsAShipTest() {
+  ::State s = MakeSinglePlayerState(Species::EXILES);
+  Sector& sector = s.galaxy.at(1, 0);
+  sector.sector_id = 236;
+  sector.owner_id = 0;
+  sector.orbital_built = true;
+  SyncExileOrbitals(s);
+  SPIEL_CHECK_EQ(s.unit_registry.size(), 0);
+  sector.occupied_slots_mask = 1u << get_sector_definition(236)->slots.size();
+  SyncExileOrbitals(s);
+  SPIEL_CHECK_EQ(s.unit_registry.size(), 1);
+  SPIEL_CHECK_FALSE(can_build(s, 0, BuildType::STARBASE, 0));
+}
+
+void RhoIndiCostsAndTraitorTest() {
+  ::State s = MakeSinglePlayerState(Species::RHO_INDI);
+  s.players[0].traitor_held = true;
+  SPIEL_CHECK_EQ(compute_player_score(s, 0).traitor_vp, 0);
+  SPIEL_CHECK_EQ(calculate_build_cost(s.players[0], BuildType::CRUISER), 6);
+  SPIEL_CHECK_FALSE(can_build(s, 0, BuildType::DREADNOUGHT, 0));
 }
 
 // ── Diplomacy ────────────────────────────────────────────────────────────────
@@ -3604,9 +3884,9 @@ void DiplomacySlotHelperTest() {
   p.reputation_track[2].holds_ambassador = true;
   p.reputation_track[2].ambassador_from = 3;
   SPIEL_CHECK_FALSE(has_free_ambassador_slot(p));
-  // But a Rep tile can be returned to free an AMBASSADOR_OR_REP slot.
+  // A tile in a REP_ONLY slot makes no room for an Ambassador.
   p.reputation_track[3].rep_value = ReputationTiles::TWO;
-  SPIEL_CHECK_TRUE(has_freeable_ambassador_slot(p));
+  SPIEL_CHECK_FALSE(has_freeable_ambassador_slot(p));
 }
 
 // ── Fix #1: accept / decline flow ───────────────────────────────────────────
@@ -4012,6 +4292,20 @@ void DiplomacyRequiresPopCubeFromBothSidesTest() {
   SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 1, 0));
 }
 
+void FullReputationTrackReturnsLowestTileTest() {
+  ::State s = MakeFourPlayerState();
+  ::Player& p = s.players[0];
+  p.reputation_track[0].rep_value = ReputationTiles::TWO;
+  p.reputation_track[1].rep_value = ReputationTiles::THREE;
+  p.reputation_track[2].holds_ambassador = true;
+  p.reputation_track[3].rep_value = ReputationTiles::ONE;
+  p.reputation_track[4].rep_value = ReputationTiles::FOUR;
+  SPIEL_CHECK_TRUE(auto_free_ambassador_slot(s, 0));
+  SPIEL_CHECK_TRUE(p.reputation_track[0].rep_value == ReputationTiles::NONE);
+  SPIEL_CHECK_TRUE(p.reputation_track[3].rep_value == ReputationTiles::TWO);
+  SPIEL_CHECK_EQ(s.reputation_tiles.back(), ReputationTiles::ONE);
+}
+
 void AutoFreeAmbassadorSlotTest() {
   // Rearranging to fit an incoming Ambassador is resolved automatically now.
   // It must always terminate and must never report success it did not achieve.
@@ -4197,8 +4491,8 @@ void ReputationTilePlacementPrefersEmptySlotTest() {
                  "COMBAT_REPUTATION_SELECT_0");
   full->ApplyAction(full_actions[0]);
 
-  // The highest-index tile made way for the better draw...
-  SPIEL_CHECK_EQ(fraw.players[0].reputation_track[full_slots.back()].rep_value,
+  // The lowest tile (the first of equals) made way for the better draw...
+  SPIEL_CHECK_EQ(fraw.players[0].reputation_track[full_slots.front()].rep_value,
                  ReputationTiles::FOUR);
   // ...and the tile it displaced is back in the bag rather than gone.
   SPIEL_CHECK_EQ(fraw.reputation_tiles.size(), bag_full_before + 1);
@@ -4321,6 +4615,140 @@ void LegalActionsNeverEmptyStressTest() {
   std::cout << "  stress playout steps=" << steps << std::endl;
 }
 
+// A fresh 4-player board with one extra sector (id 390) at (0, 3) holding `units`.
+std::unique_ptr<open_spiel::State> CombatBoard(std::shared_ptr<const Game>* game,
+                                              uint8_t owner,
+                                              std::initializer_list<Unit> units) {
+  *game = LoadGame("eclipse(players=4)");
+  auto state = (*game)->NewInitialState();
+  state->ApplyAction(0);
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  PlaceTile(s, 0, 3, 390, owner);
+  for (const Unit& u : units) s.unit_registry.push_back(u);
+  return state;
+}
+
+void CombatBotParityTest() {
+  std::shared_ptr<const Game> game;
+  const auto unit = [](uint8_t p, ShipType type, uint32_t arrival) {
+    return Unit{p, type, 390, 0, arrival};
+  };
+  {  // The two latest entrants fight first; the controller waits. No retreating Starbase.
+    auto state = CombatBoard(&game, 0, {unit(0, ShipType::INTERCEPTOR, 903),
+                                        unit(1, ShipType::STARBASE, 901),
+                                        unit(2, ShipType::STARBASE, 902)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    begin_combat_phase(s);
+    CombatState& cs = s.combat_state;
+    SPIEL_CHECK_EQ(cs.current_attacker_id, 2);
+    SPIEL_CHECK_EQ(cs.current_defender_id, 1);
+    cs.phase = CombatState::Phase::choose_engagement_action;
+    SPIEL_CHECK_TRUE(StepCombat(s));
+    SPIEL_CHECK_EQ(cs.retreat_destinations_size, 0);
+    // Once a side is wiped out the other is asked nothing more.
+    s.unit_registry.back().sector_id = 0;
+    cs.pending_player = 255;
+    cs.initiative_idx = 0;
+    SPIEL_CHECK_FALSE(StepCombat(s));
+    SPIEL_CHECK_EQ(cs.current_attacker_id, 1);  // on to the controller
+  }
+  {  // NPC dice are one salvo: both go on the Cruiser rather than killing the Interceptor.
+    auto state = CombatBoard(&game, 255, {unit(0, ShipType::INTERCEPTOR, 901),
+                                          unit(0, ShipType::CRUISER, 902),
+                                          unit(255, ShipType::GUARDIAN, 0)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    s.players[0].blueprints[static_cast<size_t>(ShipType::CRUISER)].total_stats.hull = 1;
+    begin_combat_phase(s);
+    CombatState& cs = s.combat_state;
+    cs.pending_target_group_player = 255;
+    cs.pending_target_group_type = ShipType::GUARDIAN;
+    cs.pending_die_count = 2;
+    cs.pending_die_colors[0] = cs.pending_die_colors[1] =
+        static_cast<uint8_t>(DieColor::YELLOW);
+    const size_t cruiser = s.unit_registry.size() - 2;
+    ResolveCombatDie(s, 6);
+    ResolveCombatDie(s, 6);
+    SPIEL_CHECK_NE(s.unit_registry[cruiser].sector_id, 390);
+    SPIEL_CHECK_EQ(s.unit_registry[cruiser - 1].sector_id, 390);
+  }
+  {  // Antimatter Splitter: the player places the damage point by point.
+    auto state = CombatBoard(&game, 255, {unit(0, ShipType::INTERCEPTOR, 901),
+                                          unit(1, ShipType::INTERCEPTOR, 902),
+                                          unit(1, ShipType::INTERCEPTOR, 903),
+                                          unit(1, ShipType::INTERCEPTOR, 904)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    s.players[0].researched_techs_military |=
+        static_cast<uint64_t>(TechBit::ANTIMATTER_SPLITTER);
+    begin_combat_phase(s);
+    CombatState& cs = s.combat_state;
+    cs.current_attacker_id = 0;
+    cs.current_defender_id = 1;
+    cs.pending_target_group_player = 0;
+    cs.pending_target_group_type = ShipType::INTERCEPTOR;
+    cs.pending_die_count = 1;
+    cs.pending_die_colors[0] = static_cast<uint8_t>(DieColor::RED);
+    const size_t first = s.unit_registry.size() - 3;
+    ResolveCombatDie(s, 6);
+    ApplyPlayerDieTarget(s, first);
+    SPIEL_CHECK_EQ(cs.pending_split_damage, 3);
+    ApplyPlayerDieTarget(s, first + 1);  // the last ship takes the rest
+    for (size_t i = first; i < s.unit_registry.size(); ++i) {
+      SPIEL_CHECK_NE(s.unit_registry[i].sector_id, 390);
+    }
+  }
+  {  // An Ancient guards its Discovery Tile, even from Draco.
+    auto state = CombatBoard(&game, 0, {unit(0, ShipType::INTERCEPTOR, 901),
+                                        unit(255, ShipType::ANCIENT, 0)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    s.galaxy.at(0, 3).discovery_tile_present = true;
+    s.combat_state.phase = CombatState::Phase::discovery_award;
+    SPIEL_CHECK_FALSE(StepCombat(s));
+    SPIEL_CHECK_TRUE(s.galaxy.at(0, 3).discovery_tile_present);
+  }
+  {  // Rift backfire takes the costliest Rift ship; the opponent gets the kill.
+    auto state = CombatBoard(&game, 255, {unit(0, ShipType::INTERCEPTOR, 901),
+                                          unit(0, ShipType::DREADNOUGHT, 902),
+                                          unit(1, ShipType::INTERCEPTOR, 903)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    for (ShipType type : {ShipType::INTERCEPTOR, ShipType::DREADNOUGHT}) {
+      s.players[0].blueprints[static_cast<size_t>(type)].total_stats.cannons
+          [static_cast<int>(DieColor::PURPLE)] = 1;
+      s.players[0].blueprints[static_cast<size_t>(type)].total_stats.hull = 0;
+    }
+    begin_combat_phase(s);
+    CombatState& cs = s.combat_state;
+    cs.current_attacker_id = 0;
+    cs.current_defender_id = 1;
+    cs.pending_target_group_player = 0;
+    cs.pending_target_group_type = ShipType::INTERCEPTOR;
+    cs.pending_die_count = 1;
+    cs.pending_die_colors[0] = static_cast<uint8_t>(DieColor::PURPLE);
+    const size_t dreadnought = s.unit_registry.size() - 2;
+    ResolveCombatDie(s, 6);
+    SPIEL_CHECK_NE(s.unit_registry[dreadnought].sector_id, 390);
+    SPIEL_CHECK_EQ(s.unit_registry[dreadnought - 1].sector_id, 390);
+    SPIEL_CHECK_EQ(cs.destroyed_ships[0].destroyed_by, 1);
+  }
+  {  // Draco may Control a Sector guarded only by Ancients.
+    auto state = CombatBoard(&game, 255, {unit(0, ShipType::INTERCEPTOR, 901),
+                                          unit(255, ShipType::ANCIENT, 0)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    s.players[0].species_id = Species::DESCENDANTS_OF_DRACO;
+    s.galaxy.at(0, 3).sector_id = 301;  // an ordinary tile takes a disc
+    for (Unit& u : s.unit_registry) {
+      if (u.sector_id == 390) u.sector_id = 301;
+    }
+    s.combat_state.phase = CombatState::Phase::influence_sectors;
+    SPIEL_CHECK_TRUE(StepCombat(s));
+    SPIEL_CHECK_EQ(s.combat_state.influence_decision_player, 0);
+  }
+  game = LoadGame("eclipse(players=4,hyperlanes=true)");
+  auto state = game->NewInitialState();
+  state->ApplyAction(0);
+  // Ring 3 position the Warped Universe map lacks but the Hyperlane map has.
+  SPIEL_CHECK_TRUE(IsExplorableSlot(static_cast<EclipseState*>(state.get())->RawState(), 2, 1));
+}
+
 }  // namespace
 }  // namespace eclipse
 }  // namespace open_spiel
@@ -4403,6 +4831,28 @@ int main(int argc, char** argv) {
   RUN_TEST(DiscoveryAncientTechTest);
   RUN_TEST(DiscoveryAncientFallbackTest);
   RUN_TEST(DiscoveryVariableVpTest);
+  RUN_TEST(OuterSectorBagHoldsOnlyRealTilesTest);
+  RUN_TEST(TerranHomesAreDistinctTest);
+  RUN_TEST(CombatVolleyRollsAllDiceBeforeAssigningTest);
+  RUN_TEST(DestroyedShipsLeaveTheRegistryAfterCombatTest);
+  RUN_TEST(RareTechDiscountAndEconomyTest);
+  RUN_TEST(RemovingAPartRestoresThePrintedOneTest);
+  RUN_TEST(CombatPhaseOffersEveryDisclessSectorTest);
+  RUN_TEST(ExilesPlaceTheirOrbitalCubeFirstTest);
+  RUN_TEST(SetupOptionsTest);
+  RUN_TEST(CombatBotParityTest);
+  RUN_TEST(PulsarForgetsOnLostControlTest);
+  RUN_TEST(BlackHoleDieAndReturnTest);
+  RUN_TEST(SupernovaExplodesBelowRoundTest);
+  RUN_TEST(CommunityRepModCapsDrawnValueTest);
+  RUN_TEST(PassingOrderSetsNextRoundTest);
+  RUN_TEST(MinorSpeciesVpCountsTilesOnceTest);
+  RUN_TEST(FullReputationTrackReturnsLowestTileTest);
+  RUN_TEST(NebulaSplitsIntoThreeSubsectorsTest);
+  RUN_TEST(MagellanColonyShipAndFourthTechTest);
+  RUN_TEST(LyraShrinesGrantWormholeGeneratorTest);
+  RUN_TEST(ExilesPopulatedOrbitalIsAShipTest);
+  RUN_TEST(RhoIndiCostsAndTraitorTest);
   RUN_TEST(DiplomacyRequiresWormholeTest);
   RUN_TEST(DiplomacyRejectsWormholeGeneratorTest);
   RUN_TEST(DiplomacyRejectsTraitorHolderTest);
