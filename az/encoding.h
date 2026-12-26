@@ -67,6 +67,8 @@ class Net {
 
 // Picks one of `legal` for rollouts; fast (a few microseconds) and sensible.
 Action ScriptedMove(const EclipseState& state, const std::vector<Action>& legal, uint64_t* rng);
+// The old project's Greedy and Heuristic players, for matches only.
+Action BaselineMove(const EclipseState& s, const std::vector<Action>& legal, bool heuristic, uint64_t* rng);
 
 // The same preferences as a probability per option, all above zero.
 void ScriptedPriors(const EclipseState& state, const std::vector<Action>& legal, std::vector<float>* priors);

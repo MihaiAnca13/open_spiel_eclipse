@@ -235,7 +235,7 @@ int Search::Find(int edge, uint64_t key) const {
 
 void Search::Simulate(const EclipseState& real, const Params& p, bool noise) {
   EclipseState s(real);
-  Redeal(&s, nodes_[root_].player, &rng);
+  if (!p.worlds) Redeal(&s, nodes_[root_].player, &rng);
   path_.clear();
   Shares value;
   for (int node = root_;;) {
@@ -280,10 +280,26 @@ void Search::AddNoise(const Params& p) {
 
 std::vector<uint32_t> Search::Decide(const EclipseState& real, const std::vector<Action>& legal, int sims,
                                      const Params& p, bool noise, Shares* value) {
+  if (p.worlds) {
+    std::vector<uint32_t> visits(legal.size());
+    value->fill(0);
+    for (int w = 0; w < p.worlds; ++w) {
+      EclipseState world(real);
+      Redeal(&world, real.CurrentPlayer(), &rng);
+      Clear();
+      Shares unused;
+      root_ = NewNode(world, legal, p, &unused);
+      if (noise) AddNoise(p);
+      for (int i = sims / p.worlds + (w < sims % p.worlds); i > 0; --i) Simulate(world, p, noise);
+      const Node& r = nodes_[root_];
+      for (int i = 0; i < kPlayers; ++i) (*value)[i] += r.value[i] / r.visits / p.worlds;
+      for (int i = 0; i < r.count; ++i) visits[i] += edges_[r.first + i].visits;
+    }
+    Forget();
+    return visits;
+  }
   if (root_ < 0) {
-    nodes_.clear();
-    edges_.clear();
-    children_.clear();
+    Clear();
     Shares unused;
     root_ = NewNode(real, legal, p, &unused);
   }

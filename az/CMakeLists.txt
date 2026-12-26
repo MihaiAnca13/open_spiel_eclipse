@@ -30,7 +30,7 @@ target_link_libraries(engine_test -Wl,--whole-archive eclipse_engine -Wl,--no-wh
 add_executable(serve serve.cc)
 target_link_libraries(serve -Wl,--whole-archive eclipse_engine -Wl,--no-whole-archive)
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/encode.cc AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/script.cc)
-add_executable(selfplay selfplay.cc search.cc encode.cc net.cc script.cc moves.cc)
+add_executable(selfplay selfplay.cc baselines.cc search.cc encode.cc net.cc script.cc moves.cc)
 target_link_libraries(selfplay -Wl,--whole-archive eclipse_engine -Wl,--no-whole-archive)
 add_executable(search_test search_test.cc search.cc encode.cc net.cc script.cc moves.cc)
 target_link_libraries(search_test -Wl,--whole-archive eclipse_engine -Wl,--no-whole-archive)

@@ -1,11 +1,13 @@
 """AlphaZero loop. Generation 0 imitates the scripted player and learns results
-from its games; after that self-play (C++, CPU) writes samples, the network trains on a
-window of recent ones (GPU), the new weights go to the next generation.
+from its games; after that self-play (C++, CPU) writes samples and the network trains on
+a window of recent ones (GPU). Every --eval-every generations it plays the best network
+so far: a clear win makes it the new best, which self-play uses; three failures in a row
+stop the run.
 
     cmake --build az/build -j --target selfplay
     python az/train.py --run az/runs/NAME          # starts, or resumes the folder
 
-Run folder: net.bin (weights for C++), model.pt (trainer state),
+Run folder: net.bin (the best network, for C++), new.bin (the one being trained), model.pt (trainer state),
 samples/genNNNN.bin, log.jsonl (one line per generation).
 """
 
@@ -13,6 +15,7 @@ import argparse
 import json
 import math
 import os
+import shutil
 import struct
 import subprocess
 import time
@@ -64,8 +67,8 @@ def validate(model, s, batch, device):
     return dict(zip(("val_policy", "val_policy_kl", "val_value", "val_value_constant"), (total / n).round(4)))
 
 
-def save(path, gen, model, opt):
-    torch.save({"gen": gen, "config": model.config, "model": model.state_dict(),
+def save(path, gen, model, opt, failed):
+    torch.save({"gen": gen, "failed": failed, "config": model.config, "model": model.state_dict(),
                 "opt": opt.state_dict()}, f"{path}.tmp")
     os.replace(f"{path}.tmp", path)
 
@@ -78,7 +81,7 @@ def main():
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--full", type=int, help="simulations of a recorded move (selfplay's default if unset)")
     ap.add_argument("--fast", type=int, help="simulations of the other moves")
-    ap.add_argument("--window", type=int, default=300_000, help="samples kept for training")
+    ap.add_argument("--window", type=int, default=1_200_000, help="samples kept for training")
     ap.add_argument("--batch", type=int, default=512)
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--vp-weight", type=float, default=0.0, help="weight of the victory-point head")
@@ -86,12 +89,13 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--graph-layers", type=int, default=1)
     ap.add_argument("--attn-layers", type=int, default=1)
-    ap.add_argument("--eval-every", type=int, default=10, help="generations between matches (0: never)")
+    ap.add_argument("--eval-every", type=int, default=10, help="generations between matches (0: never; every network is then accepted)")
     ap.add_argument("--eval-games", type=int, default=50, help="deals per match, each played 4 times")
     ap.add_argument("--sims", type=int, default=400, help="simulations per move in matches")
     ap.add_argument("--ref", nargs="*", default=["script"], help="match opponents: net files, 'script' or 'none'")
-    ap.add_argument("--teach-games", type=int, default=8000, help="scripted games for generation 0")
-    ap.add_argument("--teach-epochs", type=int, default=4)
+    ap.add_argument("--teach-games", type=int, default=15000, help="scripted games for generation 0")
+    ap.add_argument("--teach-epochs", type=int, default=1,
+                    help="more than 1 memorises the results: --window must hold all teach games")
     ap.add_argument("--rollout-mix", type=float, default=0.0, help="share of leaf values from scripted playouts")
     ap.add_argument("--seed", type=int, default=1)
     ap.add_argument("--selfplay", default=str(ROOT / "build" / "selfplay"))
@@ -101,9 +105,9 @@ def main():
     torch.manual_seed(a.seed)
     run = Path(a.run)
     (run / "samples").mkdir(parents=True, exist_ok=True)
-    net, state = run / "net.bin", run / "model.pt"
+    net, new, state = run / "net.bin", run / "new.bin", run / "model.pt"
     model = opt = window = None
-    first = 0
+    first = failed = 0  # failed: promotions missed in a row
     sizes = []  # (sample file, samples used) still in the window, oldest first
 
     def build(config):
@@ -112,13 +116,12 @@ def main():
 
     if state.exists():
         ck = torch.load(state, map_location=device)
-        first = ck["gen"]
+        first, failed = ck["gen"], ck.get("failed", 0) % 3  # resuming after a stop allows three more
         model, opt = build(ck["config"])
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
         for group in opt.param_groups:  # --lr wins over the saved rate
             group["lr"] = a.lr
-        export(model, net)
         recent, total = [], 0
         for f in reversed([run / "samples" / f"gen{g:04d}.bin" for g in range(first)]):
             if total >= a.window or not f.exists():
@@ -159,19 +162,28 @@ def main():
         line = {"gen": gen + 1, "selfplay": stats, "samples": n, "window": len(window["count"]), "steps": steps}
         if n >= 20:
             line |= validate(model, held, a.batch, device)
-        export(model, net)
-        save(state, gen + 1, model, opt)
+        export(model, new)
         line |= {"t_selfplay": round(t1 - t0, 1), "t_train": round(time.time() - t1, 1)}
 
-        if a.eval_every and (gen + 1) % a.eval_every == 0:
-            line["match"] = {ref: selfplay(a, "--match", net, ref, "--games", a.eval_games, "--sims", a.sims,
-                                           "--seed", EVAL_SEED) for ref in a.ref}
+        if gen == 0 or not a.eval_every:
+            shutil.copy(new, net)
+        elif (gen + 1) % a.eval_every == 0:
+            line["match"] = {str(ref): selfplay(a, "--match", new, ref, "--games", a.eval_games, "--sims", a.sims,
+                                                "--seed", EVAL_SEED) for ref in [net, *a.ref]}
+            best = line["match"][str(net)]
+            line["promoted"] = best["share"] - 0.25 > best["se"]  # 0.25: equal strength, one seat of four
+            failed = 0 if line["promoted"] else failed + 1
+            if line["promoted"]:
+                shutil.copy(new, net)
+        save(state, gen + 1, model, opt, failed)
         sizes.append((path, len(fresh["count"])))
         while sum(size for _, size in sizes[1:]) >= a.window:  # out of the window for good
             sizes.pop(0)[0].unlink()
         with open(run / "log.jsonl", "a") as f:
             f.write(json.dumps(line) + "\n")
         print(json.dumps(line), flush=True)
+        if failed >= 3:
+            raise SystemExit("three failed promotions in a row: find out why before training on")
 
 
 if __name__ == "__main__":

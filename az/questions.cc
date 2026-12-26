@@ -657,6 +657,17 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
               std::find(to.begin(), to.end(), action_black_hole_start + cell) != to.end());
       break;
     }
+    // The same for a ship that would come back now, since real ones are rare.
+    for (uint16_t hole : {BLACK_HOLE_SECTOR, BLACK_HOLE_BORDER_SECTOR}) {
+      if (s.unit_registry.empty()) break;
+      EclipseState c(state);
+      c.MutableRawState().unit_registry[0].sector_id = hole;
+      c.MutableRawState().black_hole_unit = 0;
+      const auto to = c.LegalActions();
+      for (int cell : placed)
+        q.Tok(hole == BLACK_HOLE_SECTOR ? "55_ring1_hole_leads_here" : "55_border_hole_leads_here", kBool, T.hex_of_cell[cell],
+              std::find(to.begin(), to.end(), action_black_hole_start + cell) != to.end());
+    }
   }
 
   // 58 59 how strong the neutral ships are at this game's AI type

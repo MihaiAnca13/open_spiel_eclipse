@@ -23,7 +23,8 @@ void Usage() {
           "selfplay [--net FILE] --games N --out FILE [--seed S] [--threads T] [--rollout-mix M] [--full N --fast N]\n"
           "    --teach: record the scripted player's games instead of searching\n"
           "selfplay --match A B --games DEALS --sims N [--seed S] [--threads T]\n"
-          "    A and B are a net file, 'none' (search with scripted playouts), 'script' or 'random'.\n"
+          "    A and B are a net file, 'none' (search with scripted playouts), 'script', 'greedy', 'heuristic' or 'random'.\n"
+          "    --worlds N: B searches N fixed deals of the hidden tiles instead of re-dealing one tree\n"
           "    Each deal is played 4 times with A in every seat against three B; A's fair share is 0.25.\n"
           "selfplay --layout\n");
   exit(2);
@@ -173,11 +174,11 @@ struct Bot {
   std::string name;
   std::unique_ptr<Net> net;
   explicit Bot(const std::string& n) : name(n) {
-    if (n == "none" || n == "script" || n == "random") return;
+    if (n == "none" || !searches()) return;
     net.reset(Net::Load(n.c_str()));
     if (!net) exit(1);
   }
-  bool searches() const { return name != "script" && name != "random"; }
+  bool searches() const { return name != "script" && name != "random" && name != "greedy" && name != "heuristic"; }
 };
 
 // One game; `a_seat` is played by A. Best moves only. Returns A's win share.
@@ -194,11 +195,15 @@ float Match(const Bot& a, const Bot& b, int a_seat, uint64_t seed, const Params&
     int pick;
     if (bot.searches()) {
       Shares q;
-      pick = Pick(search[w].Decide(*s, legal, p.full_sims, p, false, &q), false, nullptr);
+      Params mine = p;
+      if (w == 0) mine.worlds = 0;
+      pick = Pick(search[w].Decide(*s, legal, p.full_sims, mine, false, &q), false, nullptr);
     } else if (bot.name == "random") {
       pick = luck.below(legal.size());
     } else {
-      pick = std::find(legal.begin(), legal.end(), ScriptedMove(*s, legal, &luck.s)) - legal.begin();
+      const Action a = bot.name == "script" ? ScriptedMove(*s, legal, &luck.s)
+                                            : BaselineMove(*s, legal, bot.name == "heuristic", &luck.s);
+      pick = std::find(legal.begin(), legal.end(), a) - legal.begin();
     }
     s->ApplyAction(legal[pick]);
     Advance(s.get(), &luck, &legal);
@@ -232,6 +237,7 @@ int main(int argc, char** argv) {
     else if (k == "--full" || k == "--sims") p.full_sims = std::stoi(next());
     else if (k == "--fast") p.fast_sims = std::stoi(next());
     else if (k == "--teach") teach = true;
+    else if (k == "--worlds") p.worlds = std::stoi(next());
     else if (k == "--match") { a = next(); b = next(); }
     else if (k == "--layout") {
       printf("{\"tokens\": [");

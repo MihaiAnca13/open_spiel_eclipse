@@ -37,6 +37,7 @@ struct Params {
   int full_sims = 400, fast_sims = 80;
   float full_prob = 0.25f;     // chosen once per turn; only full turns are recorded
   int sample_moves = 60;       // decisions sampled by visits before playing the best move
+  int worlds = 0;              // >0: PPF's way, one tree per fixed deal of the hidden tiles
   float rollout_mix = 0.f;     // share of a leaf's value from a scripted playout
 };
 
@@ -71,6 +72,7 @@ class Search {
   Rng rng;
 
  private:
+  void Clear() { nodes_.clear(), edges_.clear(), children_.clear(); }
   struct Edge { Action action; float prior; uint32_t visits; Shares value; int32_t outcome; };
   struct Child { uint64_t key; int32_t node, next; };
   struct Node { int32_t first, count; uint32_t visits; Shares value; int8_t player; };

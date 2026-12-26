@@ -120,6 +120,7 @@ enum HexF {
   kHTilesLeft = kHExploreGen + 4,             // empty hex: tiles its ring can still give
   kHRepDraw,                                  // Reputation draws for wiping the others here
   kHPopulate,                                 // planets the viewer can populate now
+  kHFrontier,                                 // has a Wormhole facing unexplored space
   kHexW};
 
 enum ShipsF {

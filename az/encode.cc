@@ -183,7 +183,7 @@ struct Hex {
   uint8_t opp[6];                // the neighbour's edge that faces back
   uint8_t ships[kOwners], movers[kOwners];  // movers: all but the GCDS, i.e. ships that pin
   uint8_t ancients, can_leave;   // can_leave: bit per player
-  bool gcds, contested;
+  bool gcds, contested, frontier;
   uint32_t first[kOwners];       // earliest ship's arrival; matters again if control is given up
   uint32_t entry[kOwners];       // fight order: NPC 0, controller 1, else 2 + earliest ship
   uint8_t pinned[kOwners];       // opponent ships counting against this owner
@@ -369,9 +369,12 @@ struct Position {
                                ring_bag_value(s, SectorType::MIDDLE) != 0,
                                ring_bag_value(s, SectorType::OUTER) != 0};
     for (int i = 0; i < nplaced; ++i) {
-      const Hex& h = placed[i];
+      Hex& h = placed[i];
       AdjacencyResult adj[6];
-      for (int d = 0; d < 6; ++d) adj[d] = GetAdjacency(s, index_to_hex(h.cell), d);
+      for (int d = 0; d < 6; ++d) {
+        adj[d] = GetAdjacency(s, index_to_hex(h.cell), d);
+        h.frontier |= has_edge(h.edges, d) && IsExplorableSlot(s, adj[d].to.q, adj[d].to.r);
+      }
       for (int p = 0; p < kPlayers; ++p) {
         if (s.players[p].eliminated) continue;
         if (h.sector->owner_id != p && !(h.can_leave >> p & 1)) continue;
@@ -963,6 +966,7 @@ void WriteHexes(const Position& P, const Graph& graph, const Mover* movers, floa
     f[kHOrbital] = sec.orbital_built;
     f[kHMonolith] = sec.monolith_built;
     f[kHOrbitalFull] = sec.occupied_slots_mask >> h.def->slots.size() & 1;
+    f[kHFrontier] = h.frontier;
     const SectorFeature feature = h.def->feature;
     if (feature == SectorFeature::NEBULA) {
       Hot(f, kHNebulaPart, sub ? (sec.sector_id == 297 || sec.sector_id == 392) + 1 : 0, 3);
