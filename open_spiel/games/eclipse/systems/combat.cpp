@@ -561,6 +561,19 @@ uint8_t CountCurrentPairParticipantsWithShips(const ::State& state);
 bool CompleteRetreatIfReady(::State& state, uint8_t player_id, ShipType type);
 bool StartNextPairInActiveSector(::State& state);
 
+// Whether any ship in the active sector still has a cannon to fire.
+bool BattleHasCannons(const ::State& state) {
+    for (const Unit& u : state.unit_registry) {
+        if (u.sector_id != state.combat_state.active_sector_id) continue;
+        if (u.player_id == NPC_PLAYER_ID) return true;
+        for (auto dice : state.players[u.player_id].blueprints[static_cast<size_t>(u.type)]
+                             .total_stats.cannons) {
+            if (dice > 0) return true;
+        }
+    }
+    return false;
+}
+
 // Move the initiative cursor past any group with zero alive ships. Returns
 // true when a non-exhausted group is found at the cursor.
 bool AdvanceToNextAliveGroup(::State& state) {
@@ -771,6 +784,8 @@ bool StartNextPairInActiveSector(::State& state) {
     cs.current_defender_id = defender;
     cs.initiative_idx = 0;
     cs.engagement_round = 0;
+    // Ships still retreating when a battle ends leave at their next activation.
+    cs.retreating_rounds.fill(0);
     cs.pending_player = kNoPlayer;
     cs.ship_order_size = 0;
     cs.ship_order_idx = 0;
@@ -1291,14 +1306,16 @@ bool StepCombat(::State& state) {
         case CombatState::Phase::choose_engagement_action: {
             if (!AdvanceToNextAliveGroup(state)) {
                 HealMorphShieldsAfterRound(state);
+                const uint8_t cap = BattleHasCannons(state) ? kMaxArmedEngagementRounds
+                                                            : kMaxEngagementRounds;
                 if (CountCurrentPairParticipantsWithShips(state) > 1 &&
-                    cs.engagement_round < kMaxEngagementRounds) {
+                    cs.engagement_round < cap) {
                     ++cs.engagement_round;
                     RebuildInitiativeTimeline(state);
                     return false;
                 }
                 if (CountCurrentPairParticipantsWithShips(state) > 1 &&
-                    cs.engagement_round >= kMaxEngagementRounds &&
+                    cs.engagement_round >= cap &&
                     cs.current_attacker_id != kNoPlayer) {
                     // Stalemate breaker: the attacker's ships are destroyed.
                     for (size_t i = 0; i < state.unit_registry.size(); ++i) {

@@ -293,9 +293,10 @@ void ResolveBlackHoleDie(::State& state, int roll) {
   // Its Discovery Tile goes to whoever moves in first.
   if (sector != nullptr && sector->discovery_tile_present) {
     // shortcut: resolved like a home discovery; offer it in place if it matters.
+    // The tile stays marked on the Sector until taken: a Cruiser, Orbital etc. goes there.
+    sector->discovery_tile = RevealDiscovery(state, *sector);
+    state.current_revealed_discovery = DiscoveryBit::NONE;  // held by the player
     player.pending_discoveries.push_back(sector->discovery_tile);
-    sector->discovery_tile_present = false;
-    sector->discovery_tile = DiscoveryBit::NONE;
   }
   const uint16_t limbo = border ? BLACK_HOLE_BORDER_SECTOR : BLACK_HOLE_SECTOR;
   const bool now = roll == 1 || roll == 6;
@@ -328,6 +329,8 @@ int NextSupernova(const ::State& state) {
   return -1;
 }
 
+bool ProcessCurrentPendingReturnsAuto(::State& state);
+
 // It explodes if two dice (1s and 6s miss) plus the owner's best tech track
 // total less than the round number.
 void ResolveSupernova(::State& state, int outcome) {
@@ -351,16 +354,10 @@ void ResolveSupernova(::State& state, int outcome) {
   if (owner < state.players.size()) {
     ::Player& p = state.players[owner];
     if (p.disks_on_sectors > 0) --p.disks_on_sectors;
-    for (size_t i = 0; i < def->slots.size(); ++i) {
-      if (!(sector->occupied_slots_mask >> i & 1)) continue;
-      // Same track choice as for bombed cubes: wild slots go to Money.
-      const PlanetType type = def->slots[i].type;
-      const int track =
-          type == PlanetType::SCIENCE || type == PlanetType::ADV_SCIENCE ? 1
-          : type == PlanetType::MATERIALS || type == PlanetType::ADV_MATERIALS ? 2
-          : 0;
-      ++p.graveyard_counts[track];
-    }
+    // Cubes go straight back to their tracks, as when a disc is removed (not to the Graveyard).
+    state.upkeep_state.player_id = owner;
+    state.upkeep_state.pending_returns = collect_sector_population_returns(
+        state, static_cast<uint8_t>(hex_to_index(sector->coords.q, sector->coords.r)));
   }
   for (Unit& unit : state.unit_registry) {
     if (unit.sector_id == sector->sector_id) unit.sector_id = kGraveyardSectorId;
@@ -373,6 +370,8 @@ void ResolveSupernova(::State& state, int outcome) {
   sector->orbital_built = false;
   sector->monolith_built = false;
   state.galaxy.RebuildSectorCoordMap();
+  // Leaves the step at choose_return_track when the owner has a gray or Orbital cube to place.
+  if (owner < state.players.size()) ProcessCurrentPendingReturnsAuto(state);
 }
 
 // A Pulsar offers a free 1-activation Build (0), Move (1) or Upgrade (2), not
@@ -2380,10 +2379,6 @@ void EclipseState::BeginUpkeep() {
 void EclipseState::BeginCleanup() {
   eclipse_state_.current_phase = RoundPhase::CLEANUP;
   eclipse_state_.upkeep_state = UpkeepState{};
-  if (NextSupernova(eclipse_state_) >= 0) {
-    pending_random_event_ = PendingRandomEvent::supernova_roll;
-    return;  // resumes here once every Supernova is rolled
-  }
   for (auto& player : eclipse_state_.players) {
     player.disks_on_actions = 0;
     player.disks_on_reactions = 0;
@@ -2404,6 +2399,12 @@ void EclipseState::BeginCleanup() {
 }
 
 void EclipseState::FinishCleanup() {
+  // Supernovas are checked last, after Graveyard cubes and the tech draw.
+  eclipse_state_.upkeep_state = UpkeepState{};
+  if (NextSupernova(eclipse_state_) >= 0) {
+    pending_random_event_ = PendingRandomEvent::supernova_roll;
+    return;  // resumes here once every Supernova is rolled
+  }
   for (auto& player : eclipse_state_.players) {
     if (player.eliminated) continue;
     player.has_passed = false;
@@ -2414,10 +2415,12 @@ void EclipseState::FinishCleanup() {
 
   uint8_t next_start = 255;
   if (eclipse_state_.options.pass_turn_order) {
-    // Passing order; eliminated players (who never pass) keep a seat at the end.
+    // Passing order; eliminated players keep a seat at the end.
     uint8_t order[MAX_PLAYERS];
     int n = 0;
-    for (uint8_t player_id : eclipse_state_.pass_order) order[n++] = player_id;
+    for (uint8_t player_id : eclipse_state_.pass_order) {
+      if (!eclipse_state_.players[player_id].eliminated) order[n++] = player_id;
+    }
     for (int i = 0; i < NumPlayers(); ++i) {
       const uint8_t player_id = eclipse_state_.turn_order[i];
       if (std::find(order, order + n, player_id) == order + n) order[n++] = player_id;
@@ -2454,7 +2457,8 @@ void EclipseState::FinishCleanup() {
 
   eclipse_state_.pass_order.clear();
   eclipse_state_.upkeep_state = UpkeepState{};
-  if (eclipse_state_.current_round >= 8) {
+  const uint8_t first = FirstActivePlayerInTurnOrder(eclipse_state_, NumPlayers());
+  if (eclipse_state_.current_round >= 8 || first == 255) {  // or nobody is left
     eclipse_state_.current_round = 9;
     eclipse_state_.current_player = 255;
     return;
@@ -2462,7 +2466,7 @@ void EclipseState::FinishCleanup() {
 
   eclipse_state_.current_phase = RoundPhase::ACTION;
   eclipse_state_.current_round += 1;
-  eclipse_state_.current_player = eclipse_state_.turn_order[0];
+  eclipse_state_.current_player = first;
 }
 
 void EclipseState::AdvanceUpkeepState() {
@@ -3096,6 +3100,8 @@ void EclipseState::ApplyUpkeepAction(Action action_id) {
           return;
         }
         AdvanceUpkeepState();
+      } else if (eclipse_state_.supernova_checked != 0) {  // its owner's cubes
+        if (ProcessCurrentPendingReturnsAuto(eclipse_state_)) FinishCleanup();
       } else {
         AdvanceCleanupState();
       }
@@ -3142,7 +3148,9 @@ void EclipseState::ApplyActionImpl(Action action_id) {
       DriveCombat();
     } else if (event == PendingRandomEvent::supernova_roll) {
       pending_random_event_ = PendingRandomEvent::none;
-      BeginCleanup();
+      if (eclipse_state_.upkeep_state.step != UpkeepState::Step::choose_return_track) {
+        FinishCleanup();
+      }
     } else if (event == PendingRandomEvent::black_hole_roll) {
       pending_random_event_ = PendingRandomEvent::none;
       if (eclipse_state_.black_hole_unit == 255 &&

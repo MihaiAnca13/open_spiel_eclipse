@@ -46,6 +46,8 @@ constexpr uint16_t kGraveyardSectorId = 999;
 // Engagement rounds are capped to break unresolvable stalemates (neither side
 // can damage the other); the attacker's ships are destroyed when the cap hits.
 constexpr uint8_t  kMaxEngagementRounds = 20;
+// shortcut: with cannons in the battle it goes on, up to this many rounds.
+constexpr uint8_t  kMaxArmedEngagementRounds = 200;
 // The Antimatter Cannon rolls the red die (4 damage); Antimatter Splitter only
 // affects this die colour.
 constexpr DieColor kAntimatterDie = DieColor::RED;

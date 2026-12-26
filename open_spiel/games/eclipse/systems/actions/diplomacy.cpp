@@ -61,6 +61,21 @@ namespace open_spiel::eclipse
             return false;
         }
 
+        // Diplomacy joins Sectors both Control; unlike Influence, a Ship is not enough.
+        bool controls_warp_portal(const ::State& state, uint8_t player_id) {
+            for (int cell = 0; cell < GALAXY_CELL_COUNT; ++cell) {
+                const HexCoord at = index_to_hex(cell);
+                if (!in_galaxy_bounds(at.q, at.r)) continue;
+                const Sector& sector = state.galaxy.at(at.q, at.r);
+                if (sector.sector_id == 0 || sector.owner_id != player_id) continue;
+                const SectorDefinition* def = get_sector_definition(sector.sector_id);
+                if (sector.player_warp_portal_vp > 0 || (def != nullptr && def->has_warp_portal)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         bool has_diplomacy_wormhole_inner(const ::State& state, uint8_t a, uint8_t b) {
             for (int qa = -GALAXY_RADIUS; qa <= GALAXY_RADIUS; ++qa) {
                 for (int ra = -GALAXY_RADIUS; ra <= GALAXY_RADIUS; ++ra) {
@@ -72,7 +87,7 @@ namespace open_spiel::eclipse
                     const uint8_t a_edges = rotate_edge_mask(da->wormholes_mask, sa.rotation);
 
                     const bool a_has_portal = sa.player_warp_portal_vp != 0 || da->has_warp_portal;
-                    if (a_has_portal && player_has_warp_portal_anchor(state, b)) {
+                    if (a_has_portal && controls_warp_portal(state, b)) {
                         return true;
                     }
 

@@ -51,6 +51,17 @@ int HomeDiscoveryCell(const ::State& state, uint8_t player_id) {
     return first;
 }
 
+// The Black Hole the tile being claimed was found in, or nullptr for a home tile.
+::Sector* BlackHoleDiscovery(::State& state, DiscoveryBit drawn) {
+    for (uint16_t id : {396, 399}) {  // the two Black Hole tiles
+        ::Sector* sector = state.galaxy.FindSectorById(id);
+        if (sector != nullptr && sector->discovery_tile_present && sector->discovery_tile == drawn) {
+            return sector;
+        }
+    }
+    return nullptr;
+}
+
 bool SectorTied(DiscoveryBit drawn) {
     return drawn == DiscoveryBit::ANCIENT_MONOLITH || drawn == DiscoveryBit::ANCIENT_ORBITAL ||
            drawn == DiscoveryBit::ANCIENT_CRUISER || drawn == DiscoveryBit::WARP_PORTAL;
@@ -58,8 +69,9 @@ bool SectorTied(DiscoveryBit drawn) {
 }  // namespace
 
 bool CanTakeHomeDiscovery(const ::State& state, uint8_t player_id) {
-    return !SectorTied(state.players[player_id].pending_discoveries[0]) ||
-           HomeDiscoveryCell(state, player_id) >= 0;
+    const DiscoveryBit drawn = state.players[player_id].pending_discoveries[0];
+    return !SectorTied(drawn) || HomeDiscoveryCell(state, player_id) >= 0 ||
+           BlackHoleDiscovery(const_cast<::State&>(state), drawn) != nullptr;
 }
 
 void TakeHomeDiscovery(::State& state, uint8_t player_id, bool take_reward) {
@@ -70,7 +82,12 @@ void TakeHomeDiscovery(::State& state, uint8_t player_id, bool take_reward) {
     take_reward &= CanTakeHomeDiscovery(state, player_id);
     ::Sector scratch{};
     ::Sector* target = &scratch;
-    if (take_reward && SectorTied(drawn)) {
+    ::Sector* black_hole = BlackHoleDiscovery(state, drawn);
+    if (black_hole != nullptr) {
+        black_hole->discovery_tile_present = false;
+        black_hole->discovery_tile = DiscoveryBit::NONE;
+        if (take_reward) target = black_hole;
+    } else if (take_reward && SectorTied(drawn)) {
         const int cell = HomeDiscoveryCell(state, player_id);
         if (cell >= 0) {
             const HexCoord coord = index_to_hex(cell);

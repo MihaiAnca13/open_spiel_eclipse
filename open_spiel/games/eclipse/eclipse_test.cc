@@ -3388,6 +3388,17 @@ void NebulaSplitsIntoThreeSubsectorsTest() {
   SPIEL_CHECK_FALSE(claim_explore_control(s, 0, true) && s.galaxy.at(2, 0).owner_id == 0);
 }
 
+// A tile still face down (not yet drawn) comes off the bag when claimed.
+void FaceDownDiscoveryIsDrawnTest() {
+  ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+  s.discovery_bag.push_back(DiscoveryBit::RESOURCES_8_MONEY);
+  s.discovery_bag.push_back(DiscoveryBit::ANCIENT_ORBITAL);
+  Sector nebula;
+  nebula.sector_id = 395;
+  SPIEL_CHECK_TRUE(RevealDiscovery(s, nebula) == DiscoveryBit::RESOURCES_8_MONEY);
+  SPIEL_CHECK_EQ(s.discovery_bag.size(), 1);  // the Orbital stays for elsewhere
+}
+
 // A started 4-player game with Galactic Events, and its raw state.
 std::unique_ptr<open_spiel::State> NewGalacticGame(std::shared_ptr<const Game>* game) {
   *game = LoadGame("eclipse(players=4,galactic_events=true)");
@@ -3451,6 +3462,25 @@ void BlackHoleDieAndReturnTest() {
   SPIEL_CHECK_EQ(es->RawState().current_player, p);  // the turn's action remains
 }
 
+// A Cruiser found in a Black Hole appears there, not in a home Sector.
+void BlackHoleCruiserAppearsInPlaceTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  const uint8_t p = s.current_player;
+  PlaceTile(s, 0, 3, 396, 255);
+  s.galaxy.at(0, 3).discovery_tile_present = true;
+  s.discovery_bag.push_back(DiscoveryBit::ANCIENT_CRUISER);
+  s.unit_registry.push_back(Unit{p, ShipType::INTERCEPTOR, 396, 0, 1});
+  s.black_hole_unit = static_cast<uint8_t>(s.unit_registry.size() - 1);
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::black_hole_roll);
+  state->ApplyAction(4);
+  state->ApplyAction(explore_discovery_reward);
+  SPIEL_CHECK_TRUE(es->RawState().unit_registry.back().type == ShipType::CRUISER);
+  SPIEL_CHECK_EQ(es->RawState().unit_registry.back().sector_id, 396);
+}
+
 void SupernovaExplodesBelowRoundTest() {
   std::shared_ptr<const Game> game;
   auto state = NewGalacticGame(&game);
@@ -3465,6 +3495,44 @@ void SupernovaExplodesBelowRoundTest() {
   state->ApplyAction(0);  // two misses
   SPIEL_CHECK_EQ(es->RawState().galaxy.at(0, 3).sector_id, 390);
   SPIEL_CHECK_EQ(es->RawState().players[0].disks_on_sectors, discs - 1);
+}
+
+void EliminatedFirstPasserDoesNotStartTheRoundTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  PlaceTile(s, 0, 3, 398, 255);
+  s.players[0].eliminated = true;
+  s.pass_order.clear();
+  s.pass_order.push_back(0);
+  s.pass_order.push_back(1);
+  s.options.pass_turn_order = true;
+  s.current_phase = RoundPhase::CLEANUP;
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::supernova_roll);
+  state->ApplyAction(35);
+  SPIEL_CHECK_EQ(es->RawState().current_player, 1);
+}
+
+// An exploded Supernova's cubes go straight back; the owner places a gray one.
+void SupernovaReturnsCubesAtOnceTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  PlaceTile(s, 0, 3, 398, 0);
+  s.galaxy.at(0, 3).occupied_slots_mask = 1;  // one of its cubes
+  s.players[0].resources.gold_prod = s.players[0].resources.science_prod = 5;
+  s.players[0].resources.materials_prod = 5;
+  s.current_round = 8;
+  s.current_phase = RoundPhase::CLEANUP;
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::supernova_roll);
+  state->ApplyAction(0);
+  if (!state->IsTerminal()) state->ApplyAction(state->LegalActions()[0]);
+  const ::Player& p = es->RawState().players[0];
+  SPIEL_CHECK_EQ(p.resources.gold_prod + p.resources.science_prod + p.resources.materials_prod, 16);
+  SPIEL_CHECK_EQ(p.graveyard_counts[0], 0);
+  SPIEL_CHECK_TRUE(state->IsTerminal());
 }
 
 void CommunityRepModCapsDrawnValueTest() {
@@ -3589,6 +3657,17 @@ void DiplomacyRequiresWormholeTest() {
   // Without wormhole connection (no sectors placed), can_propose is false.
   ::State s = MakeFourPlayerState();
   SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 0, 1));
+}
+
+void DiplomacyThroughWarpPortalsNeedsControlTest() {
+  ::State s = MakeFourPlayerState();
+  PlaceTile(s, 0, 0, 381, 0);
+  PlaceTile(s, 3, 0, 382, 255);
+  s.players[0].resources.gold_prod = s.players[1].resources.gold_prod = 6;
+  s.unit_registry.push_back(Unit{1, ShipType::INTERCEPTOR, 382, 0, 1});
+  SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 0, 1));  // a Ship is not Control
+  s.galaxy.at(3, 0).owner_id = 1;
+  SPIEL_CHECK_TRUE(can_propose_diplomacy(s, 0, 1));
 }
 
 void DiplomacyRejectsWormholeGeneratorTest() {
@@ -4649,8 +4728,22 @@ void CombatBotParityTest() {
     s.unit_registry.back().sector_id = 0;
     cs.pending_player = 255;
     cs.initiative_idx = 0;
+    cs.retreating_rounds[0] = 3;  // a retreat pending from the battle that just ended
     SPIEL_CHECK_FALSE(StepCombat(s));
     SPIEL_CHECK_EQ(cs.current_attacker_id, 1);  // on to the controller
+    SPIEL_CHECK_EQ(cs.retreating_rounds[0], 0);  // leaves at its next activation
+  }
+  {  // Ships with cannons are not wiped out for a long battle.
+    auto state = CombatBoard(&game, 0, {unit(0, ShipType::INTERCEPTOR, 901),
+                                        unit(1, ShipType::INTERCEPTOR, 902)});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    begin_combat_phase(s);
+    CombatState& cs = s.combat_state;
+    cs.phase = CombatState::Phase::choose_engagement_action;
+    cs.engagement_round = kMaxEngagementRounds;
+    cs.initiative_idx = cs.initiative_size;
+    StepCombat(s);
+    SPIEL_CHECK_EQ(cs.engagement_round, kMaxEngagementRounds + 1);
   }
   {  // NPC dice are one salvo: both go on the Cruiser rather than killing the Interceptor.
     auto state = CombatBoard(&game, 255, {unit(0, ShipType::INTERCEPTOR, 901),
@@ -4843,18 +4936,23 @@ int main(int argc, char** argv) {
   RUN_TEST(CombatBotParityTest);
   RUN_TEST(PulsarForgetsOnLostControlTest);
   RUN_TEST(BlackHoleDieAndReturnTest);
+  RUN_TEST(BlackHoleCruiserAppearsInPlaceTest);
   RUN_TEST(SupernovaExplodesBelowRoundTest);
+  RUN_TEST(SupernovaReturnsCubesAtOnceTest);
+  RUN_TEST(EliminatedFirstPasserDoesNotStartTheRoundTest);
   RUN_TEST(CommunityRepModCapsDrawnValueTest);
   RUN_TEST(PassingOrderSetsNextRoundTest);
   RUN_TEST(MinorSpeciesVpCountsTilesOnceTest);
   RUN_TEST(FullReputationTrackReturnsLowestTileTest);
   RUN_TEST(NebulaSplitsIntoThreeSubsectorsTest);
+  RUN_TEST(FaceDownDiscoveryIsDrawnTest);
   RUN_TEST(MagellanColonyShipAndFourthTechTest);
   RUN_TEST(LyraShrinesGrantWormholeGeneratorTest);
   RUN_TEST(ExilesPopulatedOrbitalIsAShipTest);
   RUN_TEST(RhoIndiCostsAndTraitorTest);
   RUN_TEST(DiplomacyRequiresWormholeTest);
   RUN_TEST(DiplomacyRejectsWormholeGeneratorTest);
+  RUN_TEST(DiplomacyThroughWarpPortalsNeedsControlTest);
   RUN_TEST(DiplomacyRejectsTraitorHolderTest);
   RUN_TEST(DiplomacyRejectsDuplicateRelationsTest);
   RUN_TEST(DiplomacyFormationWritesSlotsTest);

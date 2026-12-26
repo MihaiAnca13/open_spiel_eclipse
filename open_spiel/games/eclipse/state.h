@@ -5,6 +5,7 @@
 #ifndef ECLIPSE_STATE_H
 #define ECLIPSE_STATE_H
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 #include <array>
@@ -381,6 +382,18 @@ inline DiscoveryBit RevealDiscovery(State& state, Sector& sector) {
     }
     DiscoveryBit drawn = sector.discovery_tile;
     if (drawn == DiscoveryBit::NONE && !state.discovery_bag.empty()) {
+        // Ancient Orbitals and Monoliths cannot lie in a Nebula: bury them.
+        const SectorDefinition* def = get_sector_definition(sector.sector_id);
+        const auto barred = [](DiscoveryBit b) {
+            return b == DiscoveryBit::ANCIENT_ORBITAL || b == DiscoveryBit::ANCIENT_MONOLITH;
+        };
+        if (def != nullptr && def->feature == SectorFeature::NEBULA &&
+            !std::all_of(state.discovery_bag.begin(), state.discovery_bag.end(), barred)) {
+            while (barred(state.discovery_bag.back())) {
+                std::rotate(state.discovery_bag.begin(), state.discovery_bag.end() - 1,
+                            state.discovery_bag.end());
+            }
+        }
         drawn = state.discovery_bag.back();
         state.discovery_bag.pop_back();
     }
