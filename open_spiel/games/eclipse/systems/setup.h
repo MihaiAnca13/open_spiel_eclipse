@@ -54,8 +54,8 @@ void FinalizeGameSetup(State& state,
                        const std::vector<PlayerConfig>& player_choices);
 
 // Per-episode setup randomization (opt-in via game params). Draws a fresh
-// race assignment (uniform over the official factions, at most one per
-// double-sided board), AI types, variants and warped-universe flag from ``rng``:
+// race assignment (uniform, all Terrans together counting as one faction that can
+// be drawn again, at most one faction per double-sided board), AI types, variants and warped-universe flag from ``rng``:
 //   - Difficulty: uniform over EASY/MEDIUM/HARD, per AI type, when
 //     ``randomize_difficulty``.
 //   - Variants (GameOptions, AI types): all drawn when ``randomize_modules``.

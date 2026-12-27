@@ -120,18 +120,29 @@ void RandomizeSetupForEpisode(std::mt19937_64& rng, SetupConfig& config,
                               bool randomize_modules) {
     config = NormalizeSetupConfig(config);
 
-    // Race assignment: uniform draft over every official faction, skipping those
-    // whose double-sided board is already taken.
-    std::array<Species, ALL_SPECIES.size()> pool = ALL_SPECIES;
-    std::shuffle(pool.begin(), pool.end(), rng);
+    // Race assignment: every draw is uniform over the factions left. "Terran" is one
+    // entry that stays in the pool; the others can be drawn once.
+    constexpr Species kTerran = Species::TERRAN_FACTIONS;
+    const auto is_terran = [](Species s) { return s >= kTerran && s <= Species::TERRAN_UNION; };
+    const auto board = [](Species s) { return 1u << SPECIES_TABLE[static_cast<size_t>(s)].board; };
+    std::vector<Species> pool{kTerran}, terrans;
+    for (Species s : ALL_SPECIES) (is_terran(s) ? terrans : pool).push_back(s);
     uint32_t taken_boards = 0;
-    size_t next = 0;
     for (uint8_t i = 0; i < config.players; ++i) {
-        while ((taken_boards >> SPECIES_TABLE[static_cast<size_t>(pool[next])].board) & 1) {
-            ++next;
-        }
-        config.staged_players[i].species = pool[next];
-        taken_boards |= 1u << SPECIES_TABLE[static_cast<size_t>(pool[next])].board;
+        const size_t pick = std::uniform_int_distribution<size_t>(0, pool.size() - 1)(rng);
+        config.staged_players[i].species = pool[pick];
+        if (pick == 0) continue;
+        taken_boards |= board(pool[pick]);
+        pool.erase(pool.begin() + pick);
+    }
+    // Which Terrans they are: any whose double-sided board is free.
+    std::shuffle(terrans.begin(), terrans.end(), rng);
+    for (uint8_t i = 0; i < config.players; ++i) {
+        if (config.staged_players[i].species != kTerran) continue;
+        const auto free = std::find_if(terrans.begin(), terrans.end(),
+                                       [&](Species s) { return !(board(s) & taken_boards); });
+        config.staged_players[i].species = *free;
+        taken_boards |= board(*free);
     }
 
     if (randomize_difficulty || randomize_modules) {

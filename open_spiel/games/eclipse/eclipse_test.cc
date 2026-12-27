@@ -149,10 +149,13 @@ void SetupRandomizationTest() {
   }
 
   // (2) Within one episode: one faction per double-sided board.
-  // (3) Variety across seeds, Terrans and the other factions both appearing.
+  // (3) Variety across seeds: every faction appears, and all the Terrans together
+  // are drawn like one faction (1 in 11), sometimes more than one in a game.
   std::set<std::vector<Species>> assignments;
   std::set<Species> seen;
-  for (uint64_t seed = 0; seed < 64; ++seed) {
+  int terran_seats = 0;
+  bool several_terrans = false;
+  for (uint64_t seed = 0; seed < 1000; ++seed) {
     auto g = LoadRandomizedEclipseGame(4, seed, true, false, false);
     auto st = g->NewInitialState();
     st->ApplyAction(0);
@@ -164,8 +167,16 @@ void SetupRandomizationTest() {
       seen.insert(species);
     }
     assignments.insert(assn);
+    const int terrans = std::count_if(assn.begin(), assn.end(), [](Species s) {
+      return s >= Species::TERRAN_FACTIONS && s <= Species::TERRAN_UNION;
+    });
+    terran_seats += terrans;
+    several_terrans |= terrans > 1;
   }
-  SPIEL_CHECK_GE(assignments.size(), 60);
+  SPIEL_CHECK_GE(assignments.size(), 900);
+  SPIEL_CHECK_GT(terran_seats, 4000 / 13);
+  SPIEL_CHECK_LT(terran_seats, 4000 / 8);
+  SPIEL_CHECK_TRUE(several_terrans);
   SPIEL_CHECK_EQ(seen.size(), ALL_SPECIES.size());
 
   // (4) NPC difficulty randomization covers all three levels.
