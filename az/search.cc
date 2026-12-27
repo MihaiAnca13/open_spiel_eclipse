@@ -138,7 +138,12 @@ void Redeal(EclipseState* state, int viewer, Rng* rng) {
   bool exploded = false;
   for (auto& column : s.galaxy.grid) {
     for (Sector& c : column) {
-      if (c.discovery_tile != DiscoveryBit::NONE) { face_down[m] = &c.discovery_tile; tiles[m++] = c.discovery_tile; }
+      // Turned over by the ship that entered a Black Hole, but not taken yet.
+      const bool known = (c.sector_id == 396 || c.sector_id == 399) &&
+          std::any_of(s.players.begin(), s.players.end(), [&](const ::Player& p) {
+            return std::count(p.pending_discoveries.begin(), p.pending_discoveries.end(), c.discovery_tile) > 0;
+          });
+      if (c.discovery_tile != DiscoveryBit::NONE && !known) { face_down[m] = &c.discovery_tile; tiles[m++] = c.discovery_tile; }
       if (c.sector_id >= 301) seen |= 1u << OuterBit(c.sector_id);
       exploded |= c.sector_id == 390;
     }
