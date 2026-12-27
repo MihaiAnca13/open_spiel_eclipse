@@ -660,7 +660,7 @@ bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, Dis
                 .type = ShipType::CRUISER,
                 .sector_id = sector.sector_id,
                 .damage = 0,
-                .arrival_order = state.AllocateArrivalOrder(),
+                .arrival_order = state.EntryOrder(player_id, sector.sector_id),
             });
             return true;
 

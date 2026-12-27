@@ -55,7 +55,7 @@ int HomeDiscoveryCell(const ::State& state, uint8_t player_id) {
 ::Sector* BlackHoleDiscovery(::State& state, DiscoveryBit drawn) {
     for (uint16_t id : {396, 399}) {  // the two Black Hole tiles
         ::Sector* sector = state.galaxy.FindSectorById(id);
-        if (sector != nullptr && sector->discovery_tile_present && sector->discovery_tile == drawn) {
+        if (sector != nullptr && sector->discovery_tile == drawn) {
             return sector;
         }
     }

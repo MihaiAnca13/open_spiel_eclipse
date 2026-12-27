@@ -293,8 +293,9 @@ void ResolveBlackHoleDie(::State& state, int roll) {
   // Its Discovery Tile goes to whoever moves in first.
   if (sector != nullptr && sector->discovery_tile_present) {
     // shortcut: resolved like a home discovery; offer it in place if it matters.
-    // The tile stays marked on the Sector until taken: a Cruiser, Orbital etc. goes there.
+    // Its identity stays on the Sector until taken: a Cruiser, Orbital etc. goes there.
     sector->discovery_tile = RevealDiscovery(state, *sector);
+    sector->discovery_tile_present = false;
     state.current_revealed_discovery = DiscoveryBit::NONE;  // held by the player
     player.pending_discoveries.push_back(sector->discovery_tile);
   }
@@ -684,6 +685,7 @@ void QueueCleanupGraveyardReturns(::State& state, uint8_t player_id) {
   state.upkeep_state.pending_returns.resize(total_returns);
   static const PlanetType kTrackTypes[3] = {
       PlanetType::MONEY, PlanetType::SCIENCE, PlanetType::MATERIALS};
+  player.graveyard_counts[0] -= player.graveyard_gray + player.graveyard_orbital;
   size_t pending_index = 0;
   for (int track = 0; track < 3; ++track) {
     while (player.graveyard_counts[track] > 0) {
@@ -691,6 +693,13 @@ void QueueCleanupGraveyardReturns(::State& state, uint8_t player_id) {
           kTrackTypes[track], false};
       --player.graveyard_counts[track];
     }
+  }
+  // Last, so a track already filled is not offered.
+  for (; player.graveyard_gray > 0; --player.graveyard_gray) {
+    state.upkeep_state.pending_returns[pending_index++] = {PlanetType::ANY, false};
+  }
+  for (; player.graveyard_orbital > 0; --player.graveyard_orbital) {
+    state.upkeep_state.pending_returns[pending_index++] = {PlanetType::MONEY, true};
   }
 }
 
@@ -1315,7 +1324,7 @@ std::vector<Action> EclipseState::MoveLegalActions() const {
     for (const MoveStepOption& opt : steps) {
       actions.push_back(action_move_choice_start + opt.unit_idx * MOVE_CODES_PER_UNIT + opt.direction);
     }
-    actions.push_back(action_move_stop);
+    if (!move_is_at_origin(s)) actions.push_back(action_move_stop);
   } else if (ms.phase == ::MoveState::Phase::choose_warp_destination) {
     const std::vector<uint8_t> cells = legal_warp_destination_cells(s, ms.player_id);
     for (uint8_t cell : cells) {
@@ -1326,7 +1335,7 @@ std::vector<Action> EclipseState::MoveLegalActions() const {
     // action at all. Aborting is clean because begin_warp_move only records
     // warp_unit_idx and the phase -- it does not touch the board -- so stopping
     // here simply means the unit does not move.
-    actions.push_back(action_move_stop);
+    if (!move_is_at_origin(s) || cells.empty()) actions.push_back(action_move_stop);
   }
 
   std::sort(actions.begin(), actions.end());
@@ -2809,14 +2818,17 @@ void EclipseState::ApplyCombatSubAction(Action action_id) {
     if ((sec->occupied_slots_mask & bit) == 0) return;
     sec->occupied_slots_mask &= static_cast<uint16_t>(~bit);
     int graveyard = 0;
+    bool gray = false;
     const SectorDefinition* def = get_sector_definition(sec->sector_id);
+    const bool orbital = def && slot >= static_cast<int>(def->slots.size());
     if (def && slot < static_cast<int>(def->slots.size())) {
       switch (def->slots[slot].type) {
         case PlanetType::MONEY:
         case PlanetType::ADV_MONEY:
+          break;
         case PlanetType::ANY:
         case PlanetType::ADV_ANY:
-          graveyard = 0;
+          gray = true;
           break;
         case PlanetType::SCIENCE:
         case PlanetType::ADV_SCIENCE:
@@ -2830,6 +2842,8 @@ void EclipseState::ApplyCombatSubAction(Action action_id) {
     }
     if (cs.pop_attack_owner < s.players.size()) {
       s.players[cs.pop_attack_owner].graveyard_counts[graveyard]++;
+      if (gray) s.players[cs.pop_attack_owner].graveyard_gray++;
+      if (orbital) s.players[cs.pop_attack_owner].graveyard_orbital++;
     }
     --cs.pop_attack_damage_remaining;
     if (cs.pop_attack_damage_remaining == 0) {
@@ -3192,8 +3206,9 @@ void EclipseState::ApplyActionImpl(Action action_id) {
                                &eclipse_state_.unit_registry[0]);
     Unit& unit = eclipse_state_.unit_registry[index];
     const HexCoord at = index_to_hex(action_id - action_black_hole_start);
-    unit.sector_id = eclipse_state_.galaxy.at(at.q, at.r).sector_id;
-    unit.arrival_order = eclipse_state_.AllocateArrivalOrder();
+    const uint16_t back_to = eclipse_state_.galaxy.at(at.q, at.r).sector_id;
+    unit.arrival_order = eclipse_state_.EntryOrder(unit.player_id, back_to);
+    unit.sector_id = back_to;
     unit.return_round = 0;
     eclipse_state_.black_hole_unit = 255;
     if (immediate &&
@@ -3236,6 +3251,24 @@ void EclipseState::ApplyActionImpl(Action action_id) {
       return;
     }
     AdvanceTurn();
+    return;
+  }
+
+  if (action_id >= action_artifact_key_track_start &&
+      action_id < action_artifact_key_track_end) {
+    // Artifact Key: grant 5 of the chosen type to the player with chunks left.
+    for (::Player& p : eclipse_state_.players) {
+      if (p.pending_artifact_key_chunks == 0) continue;
+      uint8_t* stock[3] = {&p.resources.gold, &p.resources.science,
+                           &p.resources.materials};
+      *stock[action_id - action_artifact_key_track_start] += 5;
+      --p.pending_artifact_key_chunks;
+      break;
+    }
+    // The last chunk ends a Research Action with no activations left.
+    if (eclipse_state_.research_state.phase == ::ResearchState::Phase::inactive) {
+      AdvanceTurn();
+    }
     return;
   }
 
@@ -3459,23 +3492,6 @@ void EclipseState::ApplyActionImpl(Action action_id) {
         }
       }
     }
-  } else if (action_id >= action_artifact_key_track_start &&
-             action_id < action_artifact_key_track_end) {
-    // Artifact Key resource-choice sub-action.
-    // Find the player with pending chunks and grant 5 of the chosen type.
-    uint8_t resource_type = action_id - action_artifact_key_track_start;
-    for (::Player& p : eclipse_state_.players) {
-      if (p.pending_artifact_key_chunks > 0) {
-        switch (resource_type) {
-          case 0: p.resources.gold += 5; break;
-          case 1: p.resources.science += 5; break;
-          case 2: p.resources.materials += 5; break;
-        }
-        --p.pending_artifact_key_chunks;
-        return;
-      }
-    }
-    return;
   }
 
   AdvanceTurn();

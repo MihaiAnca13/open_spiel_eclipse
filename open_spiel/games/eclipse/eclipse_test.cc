@@ -1562,6 +1562,70 @@ void MoveFullActionTest() {
   SPIEL_CHECK_EQ(state->CurrentPlayer(), 1);
 }
 
+// A Move may pass through the Sector it started in, but not end there.
+void MoveCannotEndWhereItBeganTest() {
+  std::shared_ptr<const Game> game = LoadEclipseGame(2, 7);
+  std::unique_ptr<State> state = game->NewInitialState();
+  state->ApplyAction(0);  // resolve setup
+  ::State& raw = const_cast<::State&>(static_cast<EclipseState*>(state.get())->RawState());
+  raw.current_player = 0;
+  raw.unit_registry.clear();
+  raw.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 1, 0});
+  raw.galaxy.at(1, 0) = Sector{.sector_id = 101, .owner_id = 255, .coords = {1, 0}};
+  raw.players[0].blueprints[static_cast<size_t>(ShipType::INTERCEPTOR)].total_stats.movement = 3;
+  raw.move_state = MoveState{.phase = MoveState::Phase::choose_move, .player_id = 0, .activations_remaining = 1};
+
+  auto step_to = [&](uint16_t sector) {
+    for (uint8_t d = 0; d < 6; ++d) {
+      ::State probe = raw;
+      if (execute_move_step(probe, 0, 0, d) && probe.unit_registry[0].sector_id == sector) {
+        SPIEL_CHECK_TRUE(execute_move_step(raw, 0, 0, d));
+        return true;
+      }
+    }
+    return false;
+  };
+  SPIEL_CHECK_TRUE(step_to(101));
+  SPIEL_CHECK_TRUE(step_to(1));
+  SPIEL_CHECK_TRUE(move_is_at_origin(raw));  // MOVE_STOP is withheld
+  SPIEL_CHECK_TRUE(step_to(101));
+  SPIEL_CHECK_FALSE(move_is_at_origin(raw));
+  SPIEL_CHECK_TRUE(raw.move_state.phase == MoveState::Phase::inactive);
+
+  raw.unit_registry[0].sector_id = 1;
+  raw.players[0].blueprints[static_cast<size_t>(ShipType::INTERCEPTOR)].total_stats.movement = 2;
+  raw.move_state = MoveState{.phase = MoveState::Phase::choose_move, .player_id = 0, .activations_remaining = 1};
+  SPIEL_CHECK_TRUE(step_to(101));
+  SPIEL_CHECK_FALSE(step_to(1));  // the last step
+}
+
+// A Ship arriving where its owner already is does not move them back in the entry order.
+void EntryOrderIsKeptWhileAShipStaysTest() {
+  ::State state{};
+  state.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 101, 0, state.AllocateArrivalOrder()});
+  const uint32_t rival = state.AllocateArrivalOrder();
+  SPIEL_CHECK_LT(state.EntryOrder(0, 101), rival);
+  SPIEL_CHECK_GT(state.EntryOrder(0, 102), rival);
+}
+
+// A cube bombed off a gray square is returned to a track of its owner's choice (rulebook.md:1500).
+void GrayGraveyardCubeIsPlacedByItsOwnerTest() {
+  std::shared_ptr<const Game> game = LoadEclipseGame(2, 7);
+  std::unique_ptr<State> state = game->NewInitialState();
+  state->ApplyAction(0);  // resolve setup
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State& raw = const_cast<::State&>(es->RawState());
+  raw.players[0].graveyard_counts = {1, 0, 0};
+  raw.players[0].graveyard_gray = 1;
+  raw.players[0].resources.materials_prod = 10;
+  for (int i = 0; i < 2; ++i) state->ApplyAction(FindActionByName(*state, "PASS"));
+  while (raw.upkeep_state.step != UpkeepState::Step::choose_return_track) {
+    state->ApplyAction(state->LegalActions()[0]);
+  }
+  state->ApplyAction(FindActionByName(*state, "RETURN_CUBE_TO_MATERIALS"));
+  SPIEL_CHECK_EQ(raw.players[0].resources.materials_prod, 11);
+}
+
 // Jump Drive (Discovery ship part): every Move, may enter an adjacent Sector
 // regardless of Wormhole Connections.
 void MoveJumpDriveBypassesWormholeRequirementTest() {
@@ -3487,6 +3551,7 @@ void BlackHoleCruiserAppearsInPlaceTest() {
   s.black_hole_unit = static_cast<uint8_t>(s.unit_registry.size() - 1);
   es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::black_hole_roll);
   state->ApplyAction(4);
+  SPIEL_CHECK_FALSE(es->RawState().galaxy.at(0, 3).discovery_tile_present);
   state->ApplyAction(explore_discovery_reward);
   SPIEL_CHECK_TRUE(es->RawState().unit_registry.back().type == ShipType::CRUISER);
   SPIEL_CHECK_EQ(es->RawState().unit_registry.back().sector_id, 396);
@@ -3523,6 +3588,19 @@ void EliminatedFirstPasserDoesNotStartTheRoundTest() {
   es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::supernova_roll);
   state->ApplyAction(35);
   SPIEL_CHECK_EQ(es->RawState().current_player, 1);
+}
+
+// The last Artifact Key choice ends the Research Action.
+void ArtifactKeyEndsTurnTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  const uint8_t first = s.current_player;
+  s.players[first].pending_artifact_key_chunks = 1;
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::none);
+  state->ApplyAction(state->LegalActions()[0]);
+  SPIEL_CHECK_NE(es->RawState().current_player, first);
 }
 
 // An exploded Supernova's cubes go straight back; the owner places a gray one.
@@ -3679,6 +3757,9 @@ void DiplomacyThroughWarpPortalsNeedsControlTest() {
   SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 0, 1));  // a Ship is not Control
   s.galaxy.at(3, 0).owner_id = 1;
   SPIEL_CHECK_TRUE(can_propose_diplomacy(s, 0, 1));
+  s.unit_registry.back().sector_id = 381;
+  s.unit_registry.back().type = ShipType::STARBASE;  // a Starbase is a Ship
+  SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 0, 1));
 }
 
 void DiplomacyRejectsWormholeGeneratorTest() {
@@ -3813,6 +3894,25 @@ void DiplomacyBreakClearsSlotsAndAssignsTraitorTest() {
   // Diplomacy state should now be in choose_return_track awaiting track pick.
   SPIEL_CHECK_TRUE(s.diplomacy_state.phase == DiplomacyState::Phase::choose_return_track);
   SPIEL_CHECK_EQ(s.diplomacy_state.player_id, 0);
+}
+
+// A broken Ambassador-only slot is refilled from a mixed one (the bot's breakRelationsBetween).
+void BrokenAmbassadorOnlySlotIsRefilledTest() {
+  ::State s = MakeFourPlayerState();
+  auto& track = s.players[0].reputation_track;
+  track[0].kind = ReputationSlotKind::AMBASSADOR_ONLY;
+  track[0].holds_ambassador = true;
+  track[0].ambassador_from = 1;
+  track[1].kind = ReputationSlotKind::AMBASSADOR_OR_REP;
+  track[1].holds_ambassador = true;
+  track[1].ambassador_from = 255;
+  s.galaxy.at(0, 0).sector_id = 101;
+  s.galaxy.at(0, 0).owner_id = 1;
+  s.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 101});
+  SPIEL_CHECK_TRUE(break_all_diplomacy_for(s, 0));
+  SPIEL_CHECK_TRUE(track[0].holds_ambassador);
+  SPIEL_CHECK_EQ(track[0].ambassador_from, 255);
+  SPIEL_CHECK_FALSE(track[1].holds_ambassador);
 }
 
 void DiplomacyDeferredReturnTrackTest() {
@@ -4718,6 +4818,21 @@ std::unique_ptr<open_spiel::State> CombatBoard(std::shared_ptr<const Game>* game
   return state;
 }
 
+// rulebook.md:1475: the Reputation draw is lost only when every remaining Ship attempts to Retreat.
+void StarbaseKeepsTheParticipationDrawTest() {
+  std::shared_ptr<const Game> game;
+  for (const bool starbase : {true, false}) {
+    auto state = CombatBoard(&game, 0, {{0, ShipType::INTERCEPTOR, 390, 0, 901},
+                                        {1, ShipType::INTERCEPTOR, 390, 0, 902}});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    if (starbase) s.unit_registry.push_back({1, ShipType::STARBASE, 390, 0, 902});
+    begin_combat_phase(s);
+    AddRetreatingGroup(s, 1, ShipType::INTERCEPTOR, 1);
+    const auto& mask = s.combat_state.reputation_retreat_penalty_mask;
+    SPIEL_CHECK_EQ(std::count(mask.begin(), mask.end(), 1), starbase ? 0 : 1);
+  }
+}
+
 void CombatBotParityTest() {
   std::shared_ptr<const Game> game;
   const auto unit = [](uint8_t p, ShipType type, uint32_t arrival) {
@@ -4896,6 +5011,9 @@ int main(int argc, char** argv) {
   RUN_TEST(UpgradeDiscoveryPartsTest);
   RUN_TEST(UpgradePlaceablePartIdsIncludesLastPartTest);
   RUN_TEST(MoveFullActionTest);
+  RUN_TEST(MoveCannotEndWhereItBeganTest);
+  RUN_TEST(GrayGraveyardCubeIsPlacedByItsOwnerTest);
+  RUN_TEST(EntryOrderIsKeptWhileAShipStaysTest);
   RUN_TEST(MoveJumpDriveBypassesWormholeRequirementTest);
   RUN_TEST(ReactionTurnAndBonusActionTest);
   RUN_TEST(StrictMainActionFilteringTest);
@@ -4924,6 +5042,7 @@ int main(int argc, char** argv) {
   RUN_TEST(WarpPortalForeignSectorTest);
   RUN_TEST(WarpPortalPlacementTest);
   RUN_TEST(WarpPortalResearchTest);
+  RUN_TEST(ArtifactKeyEndsTurnTest);
   RUN_TEST(DiscoveryShipPartTest);
   RUN_TEST(DiscoveryImmediateUpgradeIntegrationTest);
   RUN_TEST(DiscoveryWarpPortalTest);
@@ -4944,6 +5063,7 @@ int main(int argc, char** argv) {
   RUN_TEST(CombatPhaseOffersEveryDisclessSectorTest);
   RUN_TEST(ExilesPlaceTheirOrbitalCubeFirstTest);
   RUN_TEST(SetupOptionsTest);
+  RUN_TEST(StarbaseKeepsTheParticipationDrawTest);
   RUN_TEST(CombatBotParityTest);
   RUN_TEST(PulsarForgetsOnLostControlTest);
   RUN_TEST(BlackHoleDieAndReturnTest);
@@ -4969,6 +5089,7 @@ int main(int argc, char** argv) {
   RUN_TEST(DiplomacyFormationWritesSlotsTest);
   RUN_TEST(DiplomacyBreakClearsSlotsAndAssignsTraitorTest);
   RUN_TEST(DiplomacyDeferredReturnTrackTest);
+  RUN_TEST(BrokenAmbassadorOnlySlotIsRefilledTest);
   RUN_TEST(DiplomacyRearrangeReturnsTileToBagTest);
   RUN_TEST(DiplomacyRearrangeRejectsAlreadyEmptySlotTest);
   RUN_TEST(DiplomacyWarpPortalPathTest);

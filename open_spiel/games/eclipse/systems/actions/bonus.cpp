@@ -278,7 +278,7 @@ void SyncExileOrbitals(State& state) {
                 continue;
             }
             state.unit_registry.push_back(Unit{player.id, ShipType::STARBASE, sector.sector_id, 0,
-                                               state.AllocateArrivalOrder()});
+                                               state.EntryOrder(player.id, sector.sector_id)});
         }
     }
 }

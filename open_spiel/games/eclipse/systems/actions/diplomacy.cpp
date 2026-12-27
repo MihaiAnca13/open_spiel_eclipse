@@ -54,7 +54,10 @@ namespace open_spiel::eclipse
             if (sector_id == 0) return false;
             for (const Unit& u : state.unit_registry) {
                 if (u.player_id == opponent_id && u.sector_id == sector_id &&
-                    u.type != ShipType::GCDS && u.type != ShipType::STARBASE) {
+                    u.type != ShipType::GCDS &&
+                    // a Starbase is a Ship; the Exiles' Orbital (its slot) is not
+                    !(u.type == ShipType::STARBASE &&
+                      state.players[opponent_id].species_id == Species::EXILES)) {
                     return true;
                 }
             }
@@ -490,6 +493,32 @@ namespace open_spiel::eclipse
     }
 
     // ── Fix #2, #3, #4: Traitor Tile transfer, full ship scan, multi-partner ──
+    namespace {
+        // As the bot (breakRelationsBetween): an Ambassador in a mixed slot then
+        // moves into the Ambassador-only slot that the broken one leaves.
+        void remove_ambassador(::Player& player, uint8_t from) {
+            for (ReputationSlot& slot : player.reputation_track) {
+                if (!slot.holds_ambassador || slot.ambassador_from != from) continue;
+                slot.holds_ambassador = false;
+                slot.ambassador_from = NO_PLAYER;
+                slot.rep_value = ReputationTiles::NONE;
+                slot.pending_track_choice = true;
+                if (player.ambassador_tiles_held > 0) --player.ambassador_tiles_held;
+                if (player.ambassador_tiles_pending_return < 255) ++player.ambassador_tiles_pending_return;
+                if (slot.kind != ReputationSlotKind::AMBASSADOR_ONLY) return;
+                for (ReputationSlot& other : player.reputation_track) {
+                    if (other.holds_ambassador && other.kind == ReputationSlotKind::AMBASSADOR_OR_REP) {
+                        std::swap(slot.holds_ambassador, other.holds_ambassador);
+                        std::swap(slot.ambassador_from, other.ambassador_from);
+                        std::swap(slot.pending_track_choice, other.pending_track_choice);
+                        return;
+                    }
+                }
+                return;
+            }
+        }
+    }  // namespace
+
     bool break_all_diplomacy_for(::State& state, uint8_t aggressor) {
         if (aggressor >= state.players.size()) return false;
         ::Player& agg = state.players[aggressor];
@@ -520,36 +549,8 @@ namespace open_spiel::eclipse
         for (uint8_t p = 0; p < state.players.size(); ++p) {
             if (!partners_to_break[p]) continue;
 
-            for (size_t i = 0; i < agg.reputation_track.size(); ++i) {
-                ReputationSlot& s = agg.reputation_track[i];
-                if (s.holds_ambassador && s.ambassador_from == p) {
-                    s.holds_ambassador = false;
-                    s.ambassador_from = NO_PLAYER;
-                    s.rep_value = ReputationTiles::NONE;
-                    s.pending_track_choice = true;
-                    if (agg.ambassador_tiles_held > 0) --agg.ambassador_tiles_held;
-                    if (agg.ambassador_tiles_pending_return < 255) {
-                        ++agg.ambassador_tiles_pending_return;
-                    }
-                    break;
-                }
-            }
-
-            ::Player& partner = state.players[p];
-            for (size_t i = 0; i < partner.reputation_track.size(); ++i) {
-                ReputationSlot& s = partner.reputation_track[i];
-                if (s.holds_ambassador && s.ambassador_from == aggressor) {
-                    s.holds_ambassador = false;
-                    s.ambassador_from = NO_PLAYER;
-                    s.rep_value = ReputationTiles::NONE;
-                    s.pending_track_choice = true;
-                    if (partner.ambassador_tiles_held > 0) --partner.ambassador_tiles_held;
-                    if (partner.ambassador_tiles_pending_return < 255) {
-                        ++partner.ambassador_tiles_pending_return;
-                    }
-                    break;
-                }
-            }
+            remove_ambassador(agg, p);
+            remove_ambassador(state.players[p], aggressor);
 
             any_broken = true;
         }

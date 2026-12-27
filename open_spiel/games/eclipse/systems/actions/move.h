@@ -37,6 +37,8 @@ struct MoveState
     uint8_t steps_remaining = 0;
     // Ship awaiting a warp portal destination choice (255 = none).
     uint8_t warp_unit_idx = 255;
+    // Sector the active ship's activation started in: it may not end there.
+    uint16_t activation_origin = 0;
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(MoveState::Phase, {
@@ -45,7 +47,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(MoveState::Phase, {
     {MoveState::Phase::choose_warp_destination, "choose_warp_destination"},
 });
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MoveState, phase, player_id, activations_remaining, active_unit_idx, steps_remaining, warp_unit_idx);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MoveState, phase, player_id, activations_remaining, active_unit_idx, steps_remaining, warp_unit_idx, activation_origin);
 
 namespace open_spiel::eclipse
 {
@@ -59,6 +61,9 @@ namespace open_spiel::eclipse
     // Direction code reserved for entering the warp portal network.
     constexpr uint8_t MOVE_WARP_DIRECTION = 6;
     constexpr int MOVE_CODES_PER_UNIT = 7;  // 6 hex directions + warp entry
+
+    // True while the active ship is back where its activation started: it has to move on.
+    bool move_is_at_origin(const ::State& state);
 
     // Returns the Movement Value (total drive value) for a player's ship type.
     uint8_t ship_movement_value(const Player& player, ShipType ship_type);

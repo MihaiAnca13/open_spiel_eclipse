@@ -139,6 +139,9 @@ struct Player {
     uint8_t trade_rate;
     uint8_t extra_influence_discs = 0;
     std::array<uint8_t, 3> graveyard_counts = {0, 0, 0};
+    // Of graveyard_counts[0]: cubes from gray squares and Orbitals, whose track the owner picks.
+    uint8_t graveyard_gray = 0;
+    uint8_t graveyard_orbital = 0;
     bool eliminated = false;
     // VP total snapshotted at the moment of elimination, or -1 while alive.
     // The rulebook (PLAYER ELIMINATION) says eliminated players still count
@@ -214,7 +217,7 @@ struct Player {
 
 static_assert(static_cast<size_t>(ShipType::STARBASE) + 1 == 4, "The first 4 ShipType values must map to blueprints index 0-3");
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Player, id, score, species_id, is_ai, has_passed, disks_on_sectors, disks_on_actions, disks_on_reactions, resources, colony_ships_total, colony_ships_available, orbitals, monoliths, blueprints, reputation_track, trade_rate, extra_influence_discs, graveyard_counts, eliminated, vp_at_elimination, researched_techs_military, researched_techs_grid, researched_techs_nano, ambassador_tiles_held, ambassador_tiles_pending_return, traitor_held, discovery_vp_tiles_kept, parts_inventory, warp_portal_eligible, owned_minor_species, pending_artifact_key_chunks, home_sector, bonus_tiles, pending_wild, discovery_parts_used, mag_disc_used, shrines_placed, pending_discoveries, orbital_pending);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Player, id, score, species_id, is_ai, has_passed, disks_on_sectors, disks_on_actions, disks_on_reactions, resources, colony_ships_total, colony_ships_available, orbitals, monoliths, blueprints, reputation_track, trade_rate, extra_influence_discs, graveyard_counts, graveyard_gray, graveyard_orbital, eliminated, vp_at_elimination, researched_techs_military, researched_techs_grid, researched_techs_nano, ambassador_tiles_held, ambassador_tiles_pending_return, traitor_held, discovery_vp_tiles_kept, parts_inventory, warp_portal_eligible, owned_minor_species, pending_artifact_key_chunks, home_sector, bonus_tiles, pending_wild, discovery_parts_used, mag_disc_used, shrines_placed, pending_discoveries, orbital_pending);
 
 struct UpkeepState {
     enum class Step : uint8_t {
@@ -345,6 +348,19 @@ struct State {
     // unit_registry so participant ordering in combat reflects the rulebook's
     // "reverse entry order" rule deterministically.
     uint32_t AllocateArrivalOrder() { return ++next_arrival_order; }
+
+    // A player keeps their place in a Sector's entry order while any of their Ships stays there.
+    // Call it before the arriving Ship is put in the Sector.
+    uint32_t EntryOrder(uint8_t player_id, uint16_t sector_id) {
+        uint32_t earliest = 0;
+        for (const Unit& u : unit_registry) {
+            if (u.player_id == player_id && u.sector_id == sector_id &&
+                (earliest == 0 || u.arrival_order < earliest)) {
+                earliest = u.arrival_order;
+            }
+        }
+        return earliest != 0 ? earliest : AllocateArrivalOrder();
+    }
 
     // Helper functions for tech market tray (allocation-free representation)
     uint8_t get_tech_tray_count(TechBit tech) const {

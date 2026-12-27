@@ -188,8 +188,19 @@ namespace open_spiel::eclipse
         }
 
 
-        bool can_start_or_continue(const ::MoveState& ms, uint8_t unit_idx)
+        // The Sector this unit's next step may not enter: a last step back to where it began.
+        uint16_t closed_sector(const ::MoveState& ms, uint8_t unit_idx)
         {
+            return ms.active_unit_idx == unit_idx && ms.steps_remaining == 1 ? ms.activation_origin : 0;
+        }
+
+        bool can_start_or_continue(const ::State& state, const ::MoveState& ms, uint8_t unit_idx)
+        {
+            if (ms.active_unit_idx != 255 && ms.active_unit_idx != unit_idx &&
+                state.unit_registry[ms.active_unit_idx].sector_id == ms.activation_origin)
+            {
+                return false;
+            }
             if (ms.active_unit_idx == unit_idx && ms.steps_remaining > 0) return true;
             return ms.activations_remaining > 0;
         }
@@ -220,12 +231,14 @@ namespace open_spiel::eclipse
             return wormhole_generator ? (my_edge || their_edge) : (my_edge && their_edge);
         }
 
-        bool has_other_warp_portal(const MoveBoardCache& cache, uint16_t source_sector_id)
+        bool has_other_warp_portal(const MoveBoardCache& cache, uint16_t source_sector_id,
+                                   uint16_t closed_sector_id = 0)
         {
             if (cache.warp_portal_count < 2) return false;
             for (std::size_t cell = 0; cell < GALAXY_CELL_COUNT; ++cell)
             {
-                if (cache.has_warp_portal[cell] != 0 && cache.cell_to_sector[cell] != source_sector_id)
+                if (cache.has_warp_portal[cell] != 0 && cache.cell_to_sector[cell] != source_sector_id &&
+                    cache.cell_to_sector[cell] != closed_sector_id)
                 {
                     return true;
                 }
@@ -248,7 +261,7 @@ namespace open_spiel::eclipse
 
             const ::MoveState& ms = state.move_state;
             if (ms.phase != ::MoveState::Phase::choose_move || ms.player_id != player_id) return false;
-            if (!can_start_or_continue(ms, unit_idx)) return false;
+            if (!can_start_or_continue(state, ms, unit_idx)) return false;
 
             const Player& player = state.players[player_id];
             const Unit& unit = state.unit_registry[unit_idx];
@@ -293,6 +306,8 @@ namespace open_spiel::eclipse
                 return false;
             }
 
+            if (cache.cell_to_sector[to_cell] == closed_sector(state.move_state, unit_idx)) return false;
+
             validation.dest_sector_id = cache.cell_to_sector[to_cell];
             validation.movement_value = ctx.movement_value;
             return true;
@@ -304,10 +319,12 @@ namespace open_spiel::eclipse
             UnitMoveContext ctx;
             if (!validate_unit_for_step(state, player_id, unit_idx, cache, ctx)) return false;
             if (cache.has_warp_portal[ctx.source_cell] == 0) return false;
-            return has_other_warp_portal(cache, ctx.unit->sector_id);
+            return has_other_warp_portal(cache, ctx.unit->sector_id,
+                                         closed_sector(state.move_state, unit_idx));
         }
 
-        bool unit_can_contribute_legal_step(const ::MoveState& ms, const Player& player,
+        bool unit_can_contribute_legal_step(const ::State& state, const ::MoveState& ms,
+                                           const Player& player,
                                            const Unit& unit, uint8_t player_id,
                                            uint8_t unit_idx,
                                            const MoveBoardCache& cache,
@@ -315,7 +332,7 @@ namespace open_spiel::eclipse
                                            uint8_t& source_cell)
         {
             if (!is_movable_ship(unit, player_id)) return false;
-            if (!can_start_or_continue(ms, unit_idx)) return false;
+            if (!can_start_or_continue(state, ms, unit_idx)) return false;
             if (ship_movement_value(player, unit.type) == 0) return false;
 
             source_cell = cache.cell_for_sector(unit.sector_id);
@@ -338,7 +355,7 @@ namespace open_spiel::eclipse
                 const Unit& unit = state.unit_registry[idx];
 
                 uint8_t source_cell = INVALID_CELL;
-                if (!unit_can_contribute_legal_step(ms, player, unit, player_id, unit_idx,
+                if (!unit_can_contribute_legal_step(state, ms, player, unit, player_id, unit_idx,
                                                     cache, pinning, source_cell))
                 {
                     continue;
@@ -367,7 +384,8 @@ namespace open_spiel::eclipse
 
         // Consumes a movement step, opening a new activation when needed and
         // closing the whole action once every activation is spent.
-        void apply_step_bookkeeping(::State& state, uint8_t unit_idx, uint8_t movement_value)
+        void apply_step_bookkeeping(::State& state, uint8_t unit_idx, uint8_t movement_value,
+                                    uint16_t from_sector_id)
         {
             ::MoveState& ms = state.move_state;
             const Unit& unit = state.unit_registry[unit_idx];
@@ -381,6 +399,7 @@ namespace open_spiel::eclipse
                 --ms.activations_remaining;
                 ms.active_unit_idx = unit_idx;
                 ms.steps_remaining = movement_value;
+                ms.activation_origin = from_sector_id;
             }
 
             --ms.steps_remaining;
@@ -445,6 +464,13 @@ namespace open_spiel::eclipse
         return friendly > pinned;
     }
 
+    bool move_is_at_origin(const ::State& state)
+    {
+        const ::MoveState& ms = state.move_state;
+        return ms.active_unit_idx < state.unit_registry.size() &&
+               state.unit_registry[ms.active_unit_idx].sector_id == ms.activation_origin;
+    }
+
     bool can_move_step(const ::State& state, uint8_t player_id, uint8_t unit_idx, uint8_t direction)
     {
         const MoveBoardCache cache(state);
@@ -459,7 +485,7 @@ namespace open_spiel::eclipse
 
         const ::MoveState& ms = state.move_state;
         if (ms.phase != ::MoveState::Phase::choose_move || ms.player_id != player_id) return false;
-        if (!can_start_or_continue(ms, unit_idx)) return false;
+        if (!can_start_or_continue(state, ms, unit_idx)) return false;
 
         const MoveBoardCache cache(state);
         return validate_warp_entry(state, player_id, unit_idx, cache);
@@ -489,7 +515,7 @@ namespace open_spiel::eclipse
             const Unit& unit = state.unit_registry[idx];
 
             uint8_t source_cell = INVALID_CELL;
-            if (!unit_can_contribute_legal_step(ms, player, unit, player_id, unit_idx,
+            if (!unit_can_contribute_legal_step(state, ms, player, unit, player_id, unit_idx,
                                                 cache, pinning, source_cell))
             {
                 continue;
@@ -501,14 +527,15 @@ namespace open_spiel::eclipse
                 uint8_t to_cell = INVALID_CELL;
                 if (has_wormhole_connection(state, cache, source_cell,
                                             d, to_cell, wormhole_generator,
-                                            jump_drive))
+                                            jump_drive) &&
+                    cache.cell_to_sector[to_cell] != closed_sector(ms, unit_idx))
                 {
                     options.push_back(MoveStepOption{unit_idx, d});
                 }
             }
 
             if (cache.has_warp_portal[source_cell] != 0 &&
-                has_other_warp_portal(cache, unit.sector_id))
+                has_other_warp_portal(cache, unit.sector_id, closed_sector(ms, unit_idx)))
             {
                 options.push_back(MoveStepOption{unit_idx, MOVE_WARP_DIRECTION});
             }
@@ -537,7 +564,8 @@ namespace open_spiel::eclipse
         cells.reserve(cache.warp_portal_count > 0 ? cache.warp_portal_count - 1 : 0);
         for (std::size_t cell = 0; cell < GALAXY_CELL_COUNT; ++cell)
         {
-            if (cache.has_warp_portal[cell] != 0 && cache.cell_to_sector[cell] != unit.sector_id)
+            if (cache.has_warp_portal[cell] != 0 && cache.cell_to_sector[cell] != unit.sector_id &&
+                cache.cell_to_sector[cell] != closed_sector(ms, ms.warp_unit_idx))
             {
                 cells.push_back(static_cast<uint8_t>(cell));
             }
@@ -551,9 +579,10 @@ namespace open_spiel::eclipse
         StepValidation validation;
         if (!validate_regular_step(state, player_id, unit_idx, direction, cache, validation)) return false;
 
+        const uint16_t from_sector_id = state.unit_registry[unit_idx].sector_id;
+        state.unit_registry[unit_idx].arrival_order = state.EntryOrder(player_id, validation.dest_sector_id);
         state.unit_registry[unit_idx].sector_id = validation.dest_sector_id;
-        state.unit_registry[unit_idx].arrival_order = state.AllocateArrivalOrder();
-        apply_step_bookkeeping(state, unit_idx, validation.movement_value);
+        apply_step_bookkeeping(state, unit_idx, validation.movement_value, from_sector_id);
         return true;
     }
 
@@ -593,9 +622,12 @@ namespace open_spiel::eclipse
         const uint16_t dest_sector_id = cache.cell_to_sector[galaxy_cell_idx];
         if (dest_sector_id == 0 || dest_sector_id == unit.sector_id) return false;
 
+        if (dest_sector_id == closed_sector(ms, unit_idx)) return false;
+
+        const uint16_t from_sector_id = unit.sector_id;
+        unit.arrival_order = state.EntryOrder(player_id, dest_sector_id);
         unit.sector_id = dest_sector_id;
-        unit.arrival_order = state.AllocateArrivalOrder();
-        apply_step_bookkeeping(state, unit_idx, movement_value);
+        apply_step_bookkeeping(state, unit_idx, movement_value, from_sector_id);
         return true;
     }
 

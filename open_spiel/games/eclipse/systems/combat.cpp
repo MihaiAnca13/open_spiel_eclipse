@@ -696,8 +696,8 @@ bool CompleteRetreatIfReady(::State& state, uint8_t player_id, ShipType type) {
         Unit& u = state.unit_registry[i];
         if (u.player_id == player_id && u.type == type &&
             u.sector_id == cs.active_sector_id) {
+            u.arrival_order = state.EntryOrder(player_id, destination);
             u.sector_id = destination;
-            u.arrival_order = state.AllocateArrivalOrder();
         }
     }
     for (uint8_t i = idx + 1; i < cs.retreating_group_count; ++i) {
