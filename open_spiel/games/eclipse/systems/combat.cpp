@@ -1471,21 +1471,21 @@ bool StepCombat(::State& state) {
                 cs.pop_attack_player = attacker.player_id;
                 cs.pop_attack_owner = sector->owner_id;
                 cs.pop_attack_damage_remaining = 0;
-                // Neutron Bombs destroy all population automatically (no roll),
-                // unless the defender has Neutron Absorber (which Planta's
-                // species weakness overrides per rulebook p.30).
-                if (attacker.player_id < state.players.size() &&
+                // Neutron Bombs destroy all population automatically (no roll)
+                // unless the defender has Neutron Absorber. Planta's cubes are
+                // always destroyed (rulebook.md:1791).
+                const ::Player* defender =
+                    sector->owner_id < state.players.size()
+                        ? &state.players[sector->owner_id] : nullptr;
+                const bool bombs =
+                    attacker.player_id < state.players.size() &&
                     state.players[attacker.player_id].has_tech(
-                        TechBit::NEUTRON_BOMBS)) {
-                    bool defender_immune = sector->owner_id < state.players.size() &&
-                        state.players[sector->owner_id].has_tech(TechBit::NEUTRON_ABSORBER) &&
-                        state.players[sector->owner_id].species_id != Species::PLANTA;
-                    if (!defender_immune) {
-                        cs.pop_attack_damage_remaining =
-                            CountOccupiedSlots(sector->occupied_slots_mask);
-                        return true;
-                    }
-                    // Absorbed — fall through to normal bombardment dice roll.
+                        TechBit::NEUTRON_BOMBS) &&
+                    !(defender && defender->has_tech(TechBit::NEUTRON_ABSORBER));
+                if (bombs || (defender && defender->species_id == Species::PLANTA)) {
+                    cs.pop_attack_damage_remaining =
+                        CountOccupiedSlots(sector->occupied_slots_mask);
+                    return true;
                 }
                 if (SetupVolley(state, attacker.player_id, attacker.type,
                                 /*missiles=*/false, /*pop_attack=*/true) > 0) {

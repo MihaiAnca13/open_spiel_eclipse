@@ -4596,6 +4596,13 @@ void ReputationTileAutoPicksBestTest() {
   SPIEL_CHECK_EQ(actions.size(), 1u);
   SPIEL_CHECK_EQ(state->ActionToString(0, actions[0]),
                  "COMBAT_REPUTATION_SKIP");
+
+  // It is the LOWEST tile that would make room, wherever it sits.
+  raw.players[0].reputation_track[rep_slots[0]].rep_value = ReputationTiles::ONE;
+  raw.combat_state.drawn_tiles[0] = ReputationTiles::TWO;
+  actions = state->LegalActions();
+  SPIEL_CHECK_EQ(state->ActionToString(0, actions[0]),
+                 "COMBAT_REPUTATION_SELECT_0");
 }
 
 void ReputationTilePlacementPrefersEmptySlotTest() {
@@ -4833,6 +4840,41 @@ void StarbaseKeepsTheParticipationDrawTest() {
   }
 }
 
+// rulebook.md:1791: opponent Ships destroy Planta's Population without a roll.
+void PlantaPopulationFallsWithoutARollTest() {
+  std::shared_ptr<const Game> game;
+  auto state = CombatBoard(&game, 0, {{1, ShipType::INTERCEPTOR, 390, 0, 901}});
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  s.players[0].species_id = Species::PLANTA;
+  s.galaxy.at(0, 3).occupied_slots_mask = 3;
+  begin_combat_phase(s);
+  SPIEL_CHECK_TRUE(StepCombat(s));
+  SPIEL_CHECK_EQ(s.combat_state.pop_attack_damage_remaining, 2);
+}
+
+// Of two identical Ships only the healthier one may be moved (the bot's choice).
+void OnlyTheHealthierTwinMayMoveTest() {
+  std::shared_ptr<const Game> game;
+  auto state = CombatBoard(&game, 0, {{0, ShipType::CRUISER, 390, 1, 901},
+                                      {0, ShipType::CRUISER, 390, 0, 902}});
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  PlaceTile(s, 0, 2, 391, 0);  // somewhere to go
+  s.players[0].researched_techs_nano |=
+      static_cast<uint64_t>(TechBit::WORMHOLE_GENERATOR);
+  s.move_state = MoveState{};
+  s.move_state.player_id = 0;
+  s.move_state.phase = MoveState::Phase::choose_move;
+  s.move_state.activations_remaining = 1;
+  const uint8_t healthy = s.unit_registry.size() - 1;
+  int hurt_moves = 0, healthy_moves = 0;
+  for (uint8_t d = 0; d < 6; ++d) {
+    hurt_moves += can_move_step(s, 0, healthy - 1, d);
+    healthy_moves += can_move_step(s, 0, healthy, d);
+  }
+  SPIEL_CHECK_EQ(hurt_moves, 0);
+  SPIEL_CHECK_GT(healthy_moves, 0);
+}
+
 void CombatBotParityTest() {
   std::shared_ptr<const Game> game;
   const auto unit = [](uint8_t p, ShipType type, uint32_t arrival) {
@@ -5064,6 +5106,8 @@ int main(int argc, char** argv) {
   RUN_TEST(ExilesPlaceTheirOrbitalCubeFirstTest);
   RUN_TEST(SetupOptionsTest);
   RUN_TEST(StarbaseKeepsTheParticipationDrawTest);
+  RUN_TEST(PlantaPopulationFallsWithoutARollTest);
+  RUN_TEST(OnlyTheHealthierTwinMayMoveTest);
   RUN_TEST(CombatBotParityTest);
   RUN_TEST(PulsarForgetsOnLostControlTest);
   RUN_TEST(BlackHoleDieAndReturnTest);

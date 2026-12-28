@@ -202,6 +202,16 @@ namespace open_spiel::eclipse
                 return false;
             }
             if (ms.active_unit_idx == unit_idx && ms.steps_remaining > 0) return true;
+            // Of identical Ships the bot always moves the healthiest (GamestateHelper.move_unit).
+            const Unit& unit = state.unit_registry[unit_idx];
+            for (const Unit& other : state.unit_registry)
+            {
+                if (other.player_id == unit.player_id && other.type == unit.type &&
+                    other.sector_id == unit.sector_id && other.damage < unit.damage)
+                {
+                    return false;
+                }
+            }
             return ms.activations_remaining > 0;
         }
 

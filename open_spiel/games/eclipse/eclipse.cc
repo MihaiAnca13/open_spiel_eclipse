@@ -253,7 +253,9 @@ std::vector<Action> BlackHoleDestinations(const ::State& state, const Unit& unit
     const Sector& sector = state.galaxy.at(at.q, at.r);
     const SectorDefinition* def = get_sector_definition(sector.sector_id);
     if (def == nullptr) continue;
-    bool fits = !border && sector.sector_id >= 100 && sector.sector_id < 200;
+    // Ring I is a place, not a Sector number (the bot's rule).
+    bool fits = !border && std::max({std::abs(at.q), std::abs(at.r),
+                                     std::abs(at.q + at.r)}) == 1;
     if (border && def->feature != SectorFeature::BLACK_HOLE &&
         def->feature != SectorFeature::BLACK_HOLE_BORDER) {
       const uint8_t mask = rotate_edge_mask(def->wormholes_mask, sector.rotation);
@@ -576,14 +578,14 @@ Action BestReputationTileAction(const ::State& state, const CombatState& cs) {
   }
   // What keeping it costs, mirroring the placement in ApplyAction: a free
   // rep-capable slot costs nothing, and only a full track displaces a tile --
-  // the highest-index one. Keep these two in step; if placement prefers an
+  // the lowest one. Keep these two in step; if placement prefers an
   // empty slot and this does not, the draw looks expensive and good tiles get
   // declined for free.
   if (cs.tile_select_player >= state.players.size()) {
     return action_combat_rep_select_start + best_idx;
   }
   const ::Player& p = state.players[cs.tile_select_player];
-  int displaced_vp = 0;
+  int displaced_vp = std::numeric_limits<int>::max();
   for (size_t i = 0; i < p.reputation_track.size(); ++i) {
     const ReputationSlot& slot = p.reputation_track[i];
     if (slot.holds_ambassador) continue;
@@ -592,7 +594,7 @@ Action BestReputationTileAction(const ::State& state, const CombatState& cs) {
       displaced_vp = 0;  // a free slot: nothing is given up
       break;
     }
-    displaced_vp = RepTileVp(slot.rep_value);
+    displaced_vp = std::min(displaced_vp, RepTileVp(slot.rep_value));
   }
   if (best_vp <= displaced_vp) return action_combat_rep_skip;
   return action_combat_rep_select_start + best_idx;
