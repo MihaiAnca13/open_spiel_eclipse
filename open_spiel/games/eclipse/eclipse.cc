@@ -416,7 +416,8 @@ void AppendActionPhaseBonusActions(const ::State& state, uint8_t player_id,
                        static_cast<int>(placement.track));
   }
 
-  if (state.players.size() >= 4) {
+  // A Ship back where it started must go on first: proposing ends its movement.
+  if (state.players.size() >= 4 && !move_is_at_origin(state)) {
     for (uint8_t partner = 0; partner < state.players.size(); ++partner) {
       if (partner != player_id && can_propose_diplomacy(state, player_id, partner)) {
         actions->push_back(action_diplomacy_propose_start +
@@ -482,6 +483,9 @@ void ApplyActionPhaseBonusAction(::State& state, uint8_t player_id,
     const int proposer = encoded / MAX_PLAYERS;
     const int partner = encoded % MAX_PLAYERS;
     SPIEL_CHECK_EQ(proposer, player_id);
+    // Proposing ends the moving Ship's activation, as in the bot.
+    state.move_state.steps_remaining = 0;
+    state.move_state.active_unit_idx = 255;
     SPIEL_CHECK_TRUE(begin_diplomacy(state, player_id,
                                      static_cast<uint8_t>(partner)));
     return;

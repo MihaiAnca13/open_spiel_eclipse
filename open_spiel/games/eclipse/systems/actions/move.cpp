@@ -477,7 +477,8 @@ namespace open_spiel::eclipse
     bool move_is_at_origin(const ::State& state)
     {
         const ::MoveState& ms = state.move_state;
-        return ms.active_unit_idx < state.unit_registry.size() &&
+        return ms.phase != ::MoveState::Phase::inactive &&
+               ms.active_unit_idx < state.unit_registry.size() &&
                state.unit_registry[ms.active_unit_idx].sector_id == ms.activation_origin;
     }
 

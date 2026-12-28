@@ -4174,6 +4174,36 @@ void DiplomacyAcceptFlowTest() {
   SPIEL_CHECK_EQ(s.diplomacy_state.partner_id, 1);
 }
 
+// Proposing ends the moving Ship's activation, as in the bot; one back where it started must go on first.
+void DiplomacyProposalEndsShipMovementTest() {
+  auto game = LoadEclipseGame(4, 7);
+  std::unique_ptr<State> state = game->NewInitialState();
+  state->ApplyAction(0);  // Resolve setup.
+  ::State& s = const_cast<::State&>(static_cast<EclipseState*>(state.get())->RawState());
+  const uint8_t proposer = s.current_player, partner = (proposer + 1) % 4;
+  const std::string propose =
+      "DIPLOMACY_PROPOSE_" + std::to_string(proposer) + "_" + std::to_string(partner);
+  for (uint8_t p : {proposer, partner}) {  // joined by Warp Portals
+    const uint16_t home = std::find_if(s.unit_registry.begin(), s.unit_registry.end(),
+                                       [p](const Unit& u) { return u.player_id == p; })->sector_id;
+    s.galaxy.FindSectorById(home)->player_warp_portal_vp = 2;
+  }
+  const uint8_t ship = std::find_if(s.unit_registry.begin(), s.unit_registry.end(),
+      [proposer](const Unit& u) { return u.player_id == proposer; }) - s.unit_registry.begin();
+  s.move_state = MoveState{};
+  s.move_state.player_id = proposer;
+  s.move_state.phase = MoveState::Phase::choose_move;
+  s.move_state.activations_remaining = 1;
+  s.move_state.active_unit_idx = ship;
+  s.move_state.steps_remaining = 1;
+  s.move_state.activation_origin = s.unit_registry[ship].sector_id;
+  SPIEL_CHECK_FALSE(HasLegalAction(*state, propose));
+  s.move_state.activation_origin = 1;  // it came from elsewhere
+  state->ApplyAction(FindLegalAction(*state, propose));
+  SPIEL_CHECK_EQ(s.move_state.steps_remaining, 0);
+  SPIEL_CHECK_EQ(s.move_state.active_unit_idx, 255);
+}
+
 void DiplomacyDeclineTest() {
   // Partner declines → phase returns to inactive (rulebook p.14).
   ::State s = MakeFourPlayerState();
@@ -5262,6 +5292,7 @@ int main(int argc, char** argv) {
   RUN_TEST(DiplomacyWarpPortalPathTest);
   RUN_TEST(DiplomacySlotHelperTest);
   RUN_TEST(DiplomacyAcceptFlowTest);
+  RUN_TEST(DiplomacyProposalEndsShipMovementTest);
   RUN_TEST(DiplomacyDeclineTest);
   RUN_TEST(DiplomacyDeclineBlocksReproposalUntilTurnAdvancesTest);
   RUN_TEST(DiplomacyTraitorTileTransferTest);
