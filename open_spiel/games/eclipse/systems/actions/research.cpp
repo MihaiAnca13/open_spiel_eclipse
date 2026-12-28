@@ -37,18 +37,18 @@ void ResolveHomeDiscovery(::State& state, uint8_t player_id) {
 
 namespace {
 // Some tiles (Monolith, Orbital, Cruiser, Warp Portal) go in a Sector: the
-// Starting Sector, else the first Controlled one in board order.
+// Starting Sector while Controlled, otherwise only the 2 VP side is left.
 int HomeDiscoveryCell(const ::State& state, uint8_t player_id) {
     const uint16_t home = state.players[player_id].home_sector;
-    int first = -1;
     for (int cell = 0; cell < GALAXY_CELL_COUNT; ++cell) {
         const HexCoord coord = index_to_hex(cell);
         const ::Sector& sector = state.galaxy.at(coord.q, coord.r);
-        if (sector.sector_id == 0 || sector.owner_id != player_id) continue;
-        if (sector.sector_id == home) return cell;
-        if (first < 0) first = cell;
+        if (sector.sector_id != 0 && sector.sector_id == home &&
+            sector.owner_id == player_id) {
+            return cell;
+        }
     }
-    return first;
+    return -1;
 }
 
 // The Black Hole the tile being claimed was found in, or nullptr for a home tile.

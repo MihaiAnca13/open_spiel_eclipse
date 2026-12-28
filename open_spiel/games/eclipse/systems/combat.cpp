@@ -224,8 +224,9 @@ void RecordDestroyedShip(::State& state, uint8_t owner, ShipType type,
             sector ? get_sector_definition(sector->sector_id) : nullptr;
         if (def != nullptr) {
             sector->occupied_slots_mask &= static_cast<uint16_t>(~(1u << def->slots.size()));
-            // shortcut: Science graveyard rather than a Money/Science choice.
-            ++state.players[owner].graveyard_counts[1];
+            // Its owner picks the Money or Science track at cleanup.
+            ++state.players[owner].graveyard_counts[0];
+            ++state.players[owner].graveyard_orbital;
         }
     }
     CombatState& cs = state.combat_state;
@@ -1057,6 +1058,24 @@ int SetupVolley(::State& state, uint8_t attacker_id, ShipType type,
     return cs.pending_die_count;
 }
 
+// Fill the ship-order queue with the current group's player's alive types that
+// share its initiative (the timeline sort keeps them adjacent).
+void QueueTiedTypes(::State& state) {
+    CombatState& cs = state.combat_state;
+    const InitiativeGroup& g = cs.initiative_timeline[cs.initiative_idx];
+    cs.ship_order_size = 0;
+    for (uint8_t i = cs.initiative_idx; i < cs.initiative_size; ++i) {
+        const auto& candidate = cs.initiative_timeline[i];
+        if (candidate.player_id != g.player_id) break;
+        if (candidate.initiative != g.initiative) break;
+        if (CountAliveInSector(state, candidate.player_id, candidate.type,
+                               cs.active_sector_id) == 0) continue;
+        if (cs.ship_order_size < kMaxInitiativeGroups) {
+            cs.ship_order_queue[cs.ship_order_size++] = candidate.type;
+        }
+    }
+}
+
 // Called when the last die of a volley is resolved.
 void OnVolleyComplete(::State& state) {
     CombatState& cs = state.combat_state;
@@ -1100,7 +1119,8 @@ void OnVolleyComplete(::State& state) {
         cs.initiative_idx += cs.ship_order_size;
         cs.ship_order_size = 0;
         cs.ship_order_idx = 0;
-        cs.phase = CombatState::Phase::choose_engagement_action;
+        cs.phase = cs.engagement_round == 0 ? CombatState::Phase::missile_phase
+                                            : CombatState::Phase::choose_engagement_action;
         return;
     }
     ++cs.initiative_idx;
@@ -1291,12 +1311,39 @@ bool StepCombat(::State& state) {
             while (cs.initiative_idx < cs.initiative_size) {
                 const InitiativeGroup& g =
                     cs.initiative_timeline[cs.initiative_idx];
-                cs.active_ship_type = g.type;
-                if (SetupVolley(state, g.player_id, g.type, /*missiles=*/true,
-                                /*pop_attack=*/false) > 0) {
+                // A player with tied missile Ship types chooses their order.
+                if (cs.ship_order_size == 0 && !g.is_npc) {
+                    QueueTiedTypes(state);
+                    int armed = 0;
+                    for (uint8_t i = 0; i < cs.ship_order_size; ++i) {
+                        uint8_t dice[5];
+                        WeaponDicePerColor(state, g.player_id, cs.ship_order_queue[i],
+                                           /*missiles=*/true, dice);
+                        armed += std::any_of(dice, dice + 5, [](uint8_t n) { return n > 0; });
+                    }
+                    if (armed > 1) {
+                        cs.pending_player = g.player_id;
+                        cs.active_ship_type = g.type;
+                        cs.ship_order_idx = 0;
+                        cs.phase = CombatState::Phase::select_ship_order;
+                        return true;
+                    }
+                    cs.ship_order_size = 0;
+                }
+                const bool queued = cs.ship_order_size > 0;
+                cs.active_ship_type =
+                    queued ? cs.ship_order_queue[cs.ship_order_idx] : g.type;
+                if (SetupVolley(state, g.player_id, cs.active_ship_type,
+                                /*missiles=*/true, /*pop_attack=*/false) > 0) {
                     return false;  // dice rolled via chance; idx advances on done
                 }
-                ++cs.initiative_idx;
+                if (!queued) {
+                    ++cs.initiative_idx;
+                } else if (++cs.ship_order_idx >= cs.ship_order_size) {
+                    cs.initiative_idx += cs.ship_order_size;
+                    cs.ship_order_size = 0;
+                    cs.ship_order_idx = 0;
+                }
             }
             cs.engagement_round = 1;
             cs.initiative_idx = 0;
@@ -1344,20 +1391,7 @@ bool StepCombat(::State& state) {
             // Check whether this player has multiple groups with the same
             // initiative value still alive (tied initiative). If so, the
             // player must choose the firing order once per round.
-            cs.ship_order_size = 0;
-            const int8_t base_init = g.initiative;
-            // g is at initiative_idx. Scan forward for same-player same-initiative
-            // groups (the sort guarantees they're adjacent).
-            for (uint8_t i = cs.initiative_idx; i < cs.initiative_size; ++i) {
-                const auto& candidate = cs.initiative_timeline[i];
-                if (candidate.player_id != g.player_id) break;
-                if (candidate.initiative != base_init) break;
-                if (CountAliveInSector(state, candidate.player_id, candidate.type,
-                                       cs.active_sector_id) == 0) continue;
-                if (cs.ship_order_size < kMaxInitiativeGroups) {
-                    cs.ship_order_queue[cs.ship_order_size++] = candidate.type;
-                }
-            }
+            QueueTiedTypes(state);
             if (cs.ship_order_size > 1) {
                 // Tied initiative: player chooses firing order.
                 cs.pending_player = g.player_id;
@@ -1466,7 +1500,15 @@ bool StepCombat(::State& state) {
                 Sector* sector = state.galaxy.FindSectorById(attacker.sector_id);
                 if (sector == nullptr || sector->owner_id == 255) continue;
                 if (sector->owner_id == attacker.player_id) continue;
-                if (sector->occupied_slots_mask == 0) continue;
+                // A player's Ships roll together, so Rift Cannons still backfire after
+                // an earlier volley has destroyed the last cube.
+                // shortcut: only the last bombed sector is remembered, track each one if
+                // registry order ever interleaves two sectors of one player.
+                const bool emptied = sector->occupied_slots_mask == 0;
+                if (emptied && (sector->sector_id != cs.pop_attack_sector_id ||
+                                attacker.player_id != cs.pop_attack_player)) {
+                    continue;
+                }
                 cs.pop_attack_sector_id = sector->sector_id;
                 cs.pop_attack_player = attacker.player_id;
                 cs.pop_attack_owner = sector->owner_id;
@@ -1483,6 +1525,7 @@ bool StepCombat(::State& state) {
                         TechBit::NEUTRON_BOMBS) &&
                     !(defender && defender->has_tech(TechBit::NEUTRON_ABSORBER));
                 if (bombs || (defender && defender->species_id == Species::PLANTA)) {
+                    if (emptied) continue;
                     cs.pop_attack_damage_remaining =
                         CountOccupiedSlots(sector->occupied_slots_mask);
                     return true;
@@ -1493,6 +1536,8 @@ bool StepCombat(::State& state) {
                 }
             }
             cs.pop_attack_unit_index = 0;
+            cs.pop_attack_sector_id = 0;
+            cs.pop_attack_player = kNoPlayer;
             cs.phase = CombatState::Phase::influence_sectors;
             return false;
         }

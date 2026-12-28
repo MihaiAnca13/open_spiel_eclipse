@@ -673,6 +673,7 @@ bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, Dis
         case DiscoveryBit::PART_ION_DISRUPTOR:
         case DiscoveryBit::PART_ION_MISSILE:
         case DiscoveryBit::PART_ION_TURRET:
+        case DiscoveryBit::MUON_SOURCE:  // only a part: it pays no money (rulebook.md:581)
         case DiscoveryBit::PART_JUMP_DRIVE:
         case DiscoveryBit::PART_MORPH_SHIELD:
         case DiscoveryBit::PART_NONLINEAR_DRIVE:
@@ -687,12 +688,6 @@ bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, Dis
             ++player.discovery_parts_used;
             return true;
         }
-
-        case DiscoveryBit::MUON_SOURCE:
-            player.resources.gold += 2;
-            player.parts_inventory.push_back(ShipPartId::MUON_SOURCE);
-            ++player.discovery_parts_used;
-            return true;
 
         case DiscoveryBit::RESOURCES_3MONEY_3ANY:
             player.resources.gold += 3;

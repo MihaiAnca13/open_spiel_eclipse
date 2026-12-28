@@ -927,6 +927,17 @@ const TechDefinition& FindTechDef(TechBit bit) {
 // both branches of the Sector-tied fallback (Monolith placed vs. no
 // Controlled Sector -> kept for VP).
 void ResearchAncientLabsDrawsAndResolvesDiscoveryTest() {
+  {
+    // A Muon Source is only a Ship Part, however it was drawn.
+    ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+    ::Player& player = s.players[0];
+    const auto gold = player.resources.gold;
+    Sector scratch{};
+    SPIEL_CHECK_TRUE(apply_discovery_reward(s, 0, scratch, DiscoveryBit::MUON_SOURCE));
+    SPIEL_CHECK_EQ(player.resources.gold, gold);
+    SPIEL_CHECK_EQ(player.parts_inventory.size(), 1);
+  }
+
   const TechDefinition& ancient_labs = FindTechDef(TechBit::ANCIENT_LABS);
 
   {
@@ -955,11 +966,31 @@ void ResearchAncientLabsDrawsAndResolvesDiscoveryTest() {
     home.sector_id = 1;
     home.owner_id = 0;
     home.coords = {0, 0};
+    player.home_sector = 1;
 
     SPIEL_CHECK_TRUE(research_tech(s, 0, ancient_labs, TechCategory::GRID));
     TakeHomeDiscovery(s, 0, /*take_reward=*/true);
     SPIEL_CHECK_TRUE(home.monolith_built);
     SPIEL_CHECK_EQ(player.discovery_vp_tiles_kept, 0);
+  }
+
+  {
+    // Starting Sector lost: another Controlled Sector does not take the tile.
+    ::State s = MakeSinglePlayerState(Species::TERRAN_FACTIONS);
+    ::Player& player = s.players[0];
+    player.resources.science = 20;
+    player.home_sector = 1;
+    s.add_to_tech_tray(TechBit::ANCIENT_LABS);
+    s.discovery_bag.push_back(DiscoveryBit::ANCIENT_MONOLITH);
+    Sector& other = s.galaxy.at(0, 0);
+    other.sector_id = 101;
+    other.owner_id = 0;
+    other.coords = {0, 0};
+
+    SPIEL_CHECK_TRUE(research_tech(s, 0, ancient_labs, TechCategory::GRID));
+    TakeHomeDiscovery(s, 0, /*take_reward=*/true);
+    SPIEL_CHECK_FALSE(other.monolith_built);
+    SPIEL_CHECK_EQ(player.discovery_vp_tiles_kept, 1);
   }
 
   {
@@ -3705,6 +3736,11 @@ void ExilesPopulatedOrbitalIsAShipTest() {
   SyncExileOrbitals(s);
   SPIEL_CHECK_EQ(s.unit_registry.size(), 1);
   SPIEL_CHECK_FALSE(can_build(s, 0, BuildType::STARBASE, 0));
+
+  s.combat_state.active_sector_id = 236;
+  RecordDestroyedShip(s, 0, ShipType::STARBASE, 1);
+  SPIEL_CHECK_EQ(s.players[0].graveyard_orbital, 1);  // Money or Science, later
+  SPIEL_CHECK_EQ(s.players[0].graveyard_counts[0], 1);
 }
 
 void RhoIndiCostsAndTraitorTest() {
@@ -4852,6 +4888,48 @@ void PlantaPopulationFallsWithoutARollTest() {
   SPIEL_CHECK_EQ(s.combat_state.pop_attack_damage_remaining, 2);
 }
 
+// The bot rolls all of a player's Ships together: later volleys still roll (and
+// backfire) after an earlier one destroyed the last cube.
+void ShipsStillRollAfterTheLastCubeFallsTest() {
+  for (const bool bombed : {false, true}) {
+    std::shared_ptr<const Game> game;
+    auto state = CombatBoard(&game, 0, {{1, ShipType::INTERCEPTOR, 390, 0, 901}});
+    ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+    begin_combat_phase(s);
+    CombatState& cs = s.combat_state;
+    cs.phase = CombatState::Phase::attack_population;
+    s.galaxy.at(0, 3).occupied_slots_mask = 0;
+    if (bombed) {
+      cs.pop_attack_sector_id = s.galaxy.at(0, 3).sector_id;
+      cs.pop_attack_player = 1;
+    }
+    StepCombat(s);
+    SPIEL_CHECK_EQ(cs.pending_die_count > 0, bombed);
+  }
+}
+
+// Tied missile Ship types of one player fire in the order that player picks.
+void TiedMissileTypesAreOrderedByTheirOwnerTest() {
+  std::shared_ptr<const Game> game;
+  auto state = CombatBoard(&game, 0, {{0, ShipType::INTERCEPTOR, 390, 0, 901},
+                                      {0, ShipType::CRUISER, 390, 0, 902},
+                                      {1, ShipType::INTERCEPTOR, 390, 0, 903}});
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  begin_combat_phase(s);
+  CombatState& cs = s.combat_state;
+  while (cs.phase != CombatState::Phase::missile_phase) StepCombat(s);
+  cs.initiative_size = 2;
+  cs.initiative_timeline[0] = {0, ShipType::INTERCEPTOR, 2, false, false, false, 1, 0};
+  cs.initiative_timeline[1] = {0, ShipType::CRUISER, 2, false, false, false, 1, 0};
+  for (ShipType type : {ShipType::INTERCEPTOR, ShipType::CRUISER}) {
+    s.players[0].blueprints[static_cast<int>(type)].slots[0] = ShipPartId::FLUX_MISSILE;
+    s.players[0].blueprints[static_cast<int>(type)].recompute();
+  }
+  SPIEL_CHECK_TRUE(StepCombat(s));
+  SPIEL_CHECK_TRUE(cs.phase == CombatState::Phase::select_ship_order);
+  SPIEL_CHECK_EQ(cs.ship_order_size, 2);
+}
+
 // Of two identical Ships only the healthier one may be moved (the bot's choice).
 void OnlyTheHealthierTwinMayMoveTest() {
   std::shared_ptr<const Game> game;
@@ -5107,6 +5185,8 @@ int main(int argc, char** argv) {
   RUN_TEST(SetupOptionsTest);
   RUN_TEST(StarbaseKeepsTheParticipationDrawTest);
   RUN_TEST(PlantaPopulationFallsWithoutARollTest);
+  RUN_TEST(ShipsStillRollAfterTheLastCubeFallsTest);
+  RUN_TEST(TiedMissileTypesAreOrderedByTheirOwnerTest);
   RUN_TEST(OnlyTheHealthierTwinMayMoveTest);
   RUN_TEST(CombatBotParityTest);
   RUN_TEST(PulsarForgetsOnLostControlTest);

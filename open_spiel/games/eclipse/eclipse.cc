@@ -2849,8 +2849,6 @@ void EclipseState::ApplyCombatSubAction(Action action_id) {
     }
     --cs.pop_attack_damage_remaining;
     if (cs.pop_attack_damage_remaining == 0) {
-      cs.pop_attack_sector_id = 0;
-      cs.pop_attack_player = kNoPlayer;
       cs.pop_attack_owner = kNoPlayer;
     }
   }
@@ -2878,7 +2876,8 @@ void EclipseState::ApplyCombatSubAction(Action action_id) {
       }
     }
     cs.ship_order_idx = 0;
-    cs.phase = CombatState::Phase::engagement_firing;
+    cs.phase = cs.engagement_round == 0 ? CombatState::Phase::missile_phase
+                                        : CombatState::Phase::engagement_firing;
     cs.active_ship_type = cs.ship_order_queue[0];
     cs.pending_player = kNoPlayer;  // cleared; CombatLegalActions uses this
     return;

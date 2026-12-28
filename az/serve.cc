@@ -41,7 +41,8 @@ int main() {
         reply = {{"scores", json::array()}};
         for (size_t i = 0; i < state.players.size(); ++i) reply["scores"].push_back(scores[i]);
       } else if (cmd == "dump") {
-        reply = json::parse(s->Serialize());
+        std::cout << s->Serialize() << std::endl;  // already one line of JSON
+        continue;
       } else {
         throw std::runtime_error("unknown cmd " + cmd);
       }

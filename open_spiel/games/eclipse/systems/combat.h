@@ -484,6 +484,10 @@ bool identify_combat_sectors(const ::State& state,
                              std::array<CombatSectorInfo, kMaxCombatBattles>& out,
                              uint8_t& out_size);
 
+// Notes a destroyed Ship for reputation; an Exile Orbital also gives up its cube.
+void RecordDestroyedShip(::State& state, uint8_t owner, ShipType type,
+                         uint8_t destroyed_by);
+
 // Whether unit target_idx is a legal recipient of a die from `attacker_id`'s
 // current volley (enemy in the active pair, in the active sector).
 bool IsLegalDieTarget(const ::State& state, uint8_t attacker_id,
