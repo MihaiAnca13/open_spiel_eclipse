@@ -172,11 +172,13 @@ namespace open_spiel::eclipse
             }
         }
 
-        // Jump Drive (Discovery ship part): every Move, this ship may enter an
-        // adjacent Sector regardless of Wormhole Connections -- still subject
+        // Jump Drive (Discovery ship part): once per Move activation, this ship may
+        // enter an adjacent Sector regardless of Wormhole Connections -- still subject
         // to every other Move rule (pinning, an actual Sector must be there).
-        bool unit_has_jump_drive(const ::State& state, const Unit& unit)
+        bool unit_can_jump(const ::State& state, const ::MoveState& ms, uint8_t unit_idx)
         {
+            const Unit& unit = state.unit_registry[unit_idx];
+            if (ms.jump_used && ms.active_unit_idx == unit_idx) return false;
             if (unit.player_id >= state.players.size()) return false;
             const Blueprint& bp =
                 state.players[unit.player_id].blueprints[static_cast<size_t>(unit.type)];
@@ -311,7 +313,7 @@ namespace open_spiel::eclipse
             uint8_t to_cell = INVALID_CELL;
             if (!has_wormhole_connection(state, cache, ctx.source_cell,
                                          direction, to_cell, wormhole_generator,
-                                         unit_has_jump_drive(state, *ctx.unit)))
+                                         unit_can_jump(state, state.move_state, unit_idx)))
             {
                 return false;
             }
@@ -371,7 +373,7 @@ namespace open_spiel::eclipse
                     continue;
                 }
 
-                const bool jump_drive = unit_has_jump_drive(state, unit);
+                const bool jump_drive = unit_can_jump(state, ms, unit_idx);
                 for (uint8_t d = 0; d < 6; ++d)
                 {
                     uint8_t to_cell = INVALID_CELL;
@@ -395,7 +397,7 @@ namespace open_spiel::eclipse
         // Consumes a movement step, opening a new activation when needed and
         // closing the whole action once every activation is spent.
         void apply_step_bookkeeping(::State& state, uint8_t unit_idx, uint8_t movement_value,
-                                    uint16_t from_sector_id)
+                                    uint16_t from_sector_id, bool jumped = false)
         {
             ::MoveState& ms = state.move_state;
             const Unit& unit = state.unit_registry[unit_idx];
@@ -410,7 +412,9 @@ namespace open_spiel::eclipse
                 ms.active_unit_idx = unit_idx;
                 ms.steps_remaining = movement_value;
                 ms.activation_origin = from_sector_id;
+                ms.jump_used = false;
             }
+            ms.jump_used |= jumped;
 
             --ms.steps_remaining;
             if (swallowed)
@@ -532,7 +536,7 @@ namespace open_spiel::eclipse
                 continue;
             }
 
-            const bool jump_drive = unit_has_jump_drive(state, unit);
+            const bool jump_drive = unit_can_jump(state, ms, unit_idx);
             for (uint8_t d = 0; d < 6; ++d)
             {
                 uint8_t to_cell = INVALID_CELL;
@@ -591,9 +595,13 @@ namespace open_spiel::eclipse
         if (!validate_regular_step(state, player_id, unit_idx, direction, cache, validation)) return false;
 
         const uint16_t from_sector_id = state.unit_registry[unit_idx].sector_id;
+        uint8_t to_cell = INVALID_CELL;
+        const bool jumped = !has_wormhole_connection(
+            state, cache, cache.cell_for_sector(from_sector_id), direction, to_cell,
+            state.players[player_id].has_wormhole_generator());
         state.unit_registry[unit_idx].arrival_order = state.EntryOrder(player_id, validation.dest_sector_id);
         state.unit_registry[unit_idx].sector_id = validation.dest_sector_id;
-        apply_step_bookkeeping(state, unit_idx, validation.movement_value, from_sector_id);
+        apply_step_bookkeeping(state, unit_idx, validation.movement_value, from_sector_id, jumped);
         return true;
     }
 

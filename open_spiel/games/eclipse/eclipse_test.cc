@@ -1657,8 +1657,8 @@ void GrayGraveyardCubeIsPlacedByItsOwnerTest() {
   SPIEL_CHECK_EQ(raw.players[0].resources.materials_prod, 11);
 }
 
-// Jump Drive (Discovery ship part): every Move, may enter an adjacent Sector
-// regardless of Wormhole Connections.
+// Jump Drive (Discovery ship part): once per Move activation, may enter an
+// adjacent Sector regardless of Wormhole Connections.
 void MoveJumpDriveBypassesWormholeRequirementTest() {
   std::shared_ptr<const Game> game = LoadEclipseGame(2, 7);
   std::unique_ptr<State> state = game->NewInitialState();
@@ -1704,8 +1704,17 @@ void MoveJumpDriveBypassesWormholeRequirementTest() {
   bp.slots[0] = ShipPartId::JUMP_DRIVE;
 
   SPIEL_CHECK_TRUE(can_move_step(raw, 0, 0, 2));
+
+  // A ship still mid-activation that has jumped once needs a real connection.
+  raw.move_state.active_unit_idx = 0;
+  raw.move_state.steps_remaining = 2;
+  raw.move_state.jump_used = true;
+  SPIEL_CHECK_FALSE(can_move_step(raw, 0, 0, 2));
+  raw.move_state.jump_used = false;
+
   SPIEL_CHECK_TRUE(execute_move_step(raw, 0, 0, 2));
   SPIEL_CHECK_EQ(raw.unit_registry[0].sector_id, 101);
+  SPIEL_CHECK_TRUE(raw.move_state.jump_used);
 }
 
 void ReactionTurnAndBonusActionTest() {

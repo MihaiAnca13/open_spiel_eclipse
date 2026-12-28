@@ -39,6 +39,8 @@ struct MoveState
     uint8_t warp_unit_idx = 255;
     // Sector the active ship's activation started in: it may not end there.
     uint16_t activation_origin = 0;
+    // The active ship has spent its Jump Drive: one jump per activation.
+    bool jump_used = false;
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(MoveState::Phase, {
@@ -47,7 +49,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(MoveState::Phase, {
     {MoveState::Phase::choose_warp_destination, "choose_warp_destination"},
 });
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MoveState, phase, player_id, activations_remaining, active_unit_idx, steps_remaining, warp_unit_idx, activation_origin);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MoveState, phase, player_id, activations_remaining, active_unit_idx, steps_remaining, warp_unit_idx, activation_origin, jump_used);
 
 namespace open_spiel::eclipse
 {
