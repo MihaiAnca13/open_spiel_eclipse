@@ -18,6 +18,7 @@
 #include "../species.h"
 #include "../dice.h"
 #include <algorithm>
+#include <tuple>
 
 namespace open_spiel::eclipse {
 
@@ -1492,6 +1493,16 @@ bool StepCombat(::State& state) {
         }
         case CombatState::Phase::attack_population: {
             if (cs.pop_attack_damage_remaining > 0) return true;  // assign cubes
+            if (cs.pop_attack_unit_index == 0) {
+                // Sector by Sector, each player's Ships in Initiative order. Sorted once:
+                // a Ship lost to its own Rift Cannon must not shift the ones still to fire.
+                const auto key = [&](const Unit& u) {
+                    return std::make_tuple(-int{u.sector_id}, int{u.player_id},
+                                           -int{InitiativeForPlayer(state, u.player_id, u.type)});
+                };
+                std::stable_sort(state.unit_registry.begin(), state.unit_registry.end(),
+                                 [&](const Unit& a, const Unit& b) { return key(a) < key(b); });
+            }
             while (cs.pop_attack_unit_index < state.unit_registry.size()) {
                 Unit& attacker = state.unit_registry[cs.pop_attack_unit_index];
                 ++cs.pop_attack_unit_index;
@@ -1502,8 +1513,6 @@ bool StepCombat(::State& state) {
                 if (sector->owner_id == attacker.player_id) continue;
                 // A player's Ships roll together, so Rift Cannons still backfire after
                 // an earlier volley has destroyed the last cube.
-                // shortcut: only the last bombed sector is remembered, track each one if
-                // registry order ever interleaves two sectors of one player.
                 const bool emptied = sector->occupied_slots_mask == 0;
                 if (emptied && (sector->sector_id != cs.pop_attack_sector_id ||
                                 attacker.player_id != cs.pop_attack_player)) {

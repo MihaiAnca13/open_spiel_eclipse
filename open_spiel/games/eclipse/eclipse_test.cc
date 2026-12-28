@@ -4988,6 +4988,19 @@ void ShipsStillRollAfterTheLastCubeFallsTest() {
   }
 }
 
+// rulebook.md:1310,1490: Population bombing follows Initiative order, as the bot rolls it.
+void PopulationAttackFollowsInitiativeOrderTest() {
+  std::shared_ptr<const Game> game;
+  auto state = CombatBoard(&game, 0, {{1, ShipType::CRUISER, 390, 0, 901},
+                                      {1, ShipType::INTERCEPTOR, 390, 0, 902}});
+  ::State& s = static_cast<EclipseState*>(state.get())->MutableRawState();
+  s.galaxy.at(0, 3).occupied_slots_mask = 1;
+  begin_combat_phase(s);
+  StepCombat(s);
+  SPIEL_CHECK_TRUE(s.combat_state.pending_target_group_type == ShipType::INTERCEPTOR);
+  SPIEL_CHECK_GT(s.combat_state.pending_die_count, 0);
+}
+
 // Tied missile Ship types of one player fire in the order that player picks.
 void TiedMissileTypesAreOrderedByTheirOwnerTest() {
   std::shared_ptr<const Game> game;
@@ -5266,6 +5279,7 @@ int main(int argc, char** argv) {
   RUN_TEST(StarbaseKeepsTheParticipationDrawTest);
   RUN_TEST(PlantaPopulationFallsWithoutARollTest);
   RUN_TEST(ShipsStillRollAfterTheLastCubeFallsTest);
+  RUN_TEST(PopulationAttackFollowsInitiativeOrderTest);
   RUN_TEST(TiedMissileTypesAreOrderedByTheirOwnerTest);
   RUN_TEST(OnlyTheHealthierTwinMayMoveTest);
   RUN_TEST(CombatBotParityTest);
