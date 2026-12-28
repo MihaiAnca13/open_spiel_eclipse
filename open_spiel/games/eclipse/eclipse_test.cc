@@ -3778,6 +3778,32 @@ using open_spiel::eclipse::ReputationSlotKind;
   return s;
 }
 
+void WormholeGeneratorInfluenceNeedsOneWormholeTest() {
+  for (int here = 0; here < 6; ++here) {
+    for (int there = 0; there < 6; ++there) {
+      ::State s = MakeSinglePlayerState(Species::LYRA);
+      s.players[0].shrines_placed = 7;
+      Sector& home = s.galaxy.at(0, 0);
+      home.sector_id = 281;
+      home.owner_id = 0;
+      home.rotation = here;
+      Sector& target = s.galaxy.at(1, 0);
+      target.sector_id = 304;
+      target.owner_id = 255;
+      target.rotation = there;
+      int towards = 0;
+      while (GetAdjacency(s, HexCoord{0, 0}, towards).to.q != 1 ||
+             GetAdjacency(s, HexCoord{0, 0}, towards).to.r != 0) {
+        ++towards;
+      }
+      const bool wormhole =
+          ((rotate_edge_mask(get_sector_definition(281)->wormholes_mask, here) >> towards) & 1) ||
+          ((rotate_edge_mask(get_sector_definition(304)->wormholes_mask, there) >> ((towards + 3) % 6)) & 1);
+      SPIEL_CHECK_EQ(can_influence_to_sector(s, 0, hex_to_index(1, 0), nullptr), wormhole);
+    }
+  }
+}
+
 void DiplomacyRequiresWormholeTest() {
   // Without wormhole connection (no sectors placed), can_propose is false.
   ::State s = MakeFourPlayerState();
@@ -5203,6 +5229,7 @@ int main(int argc, char** argv) {
   RUN_TEST(FaceDownDiscoveryIsDrawnTest);
   RUN_TEST(MagellanColonyShipAndFourthTechTest);
   RUN_TEST(LyraShrinesGrantWormholeGeneratorTest);
+  RUN_TEST(WormholeGeneratorInfluenceNeedsOneWormholeTest);
   RUN_TEST(ExilesPopulatedOrbitalIsAShipTest);
   RUN_TEST(RhoIndiCostsAndTraitorTest);
   RUN_TEST(DiplomacyRequiresWormholeTest);

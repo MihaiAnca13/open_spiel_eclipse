@@ -33,11 +33,7 @@ namespace open_spiel::eclipse
 
             const bool wormhole_generator =
                 state.players[player_id].has_wormhole_generator();
-            uint8_t dest_mask = 0;
-            if (!wormhole_generator)
-            {
-                dest_mask = rotate_edge_mask(dest_def->wormholes_mask, dest.rotation);
-            }
+            const uint8_t dest_mask = rotate_edge_mask(dest_def->wormholes_mask, dest.rotation);
 
             for (uint8_t d = 0; d < 6; ++d)
             {
@@ -54,11 +50,6 @@ namespace open_spiel::eclipse
                 // or Control"); only Explore requires an Unpinned ship.
                 if (!is_sector_anchor(state, player_id, nb)) continue;
 
-                if (wormhole_generator)
-                {
-                    return true;
-                }
-
                 const SectorDefinition* ndef = get_sector_definition(nb.sector_id);
                 if (!ndef) continue;
 
@@ -66,7 +57,8 @@ namespace open_spiel::eclipse
                 uint8_t nb_mask = rotate_edge_mask(ndef->wormholes_mask, nb.rotation);
                 bool my_edge = has_edge(dest_mask, d);
                 bool their_edge = has_edge(nb_mask, opposite_edge);
-                if (my_edge && their_edge)
+                // The Generator still needs a Wormhole on one side (rulebook.md:767).
+                if (wormhole_generator ? (my_edge || their_edge) : (my_edge && their_edge))
                 {
                     return true;
                 }
