@@ -3568,6 +3568,21 @@ void BlackHoleDieAndReturnTest() {
   SPIEL_CHECK_EQ(es->RawState().current_player, p);  // the turn's action remains
 }
 
+void BlackHoleNowhereToTeleportTest() {
+  std::shared_ptr<const Game> game;
+  auto state = NewGalacticGame(&game);
+  auto* es = static_cast<EclipseState*>(state.get());
+  ::State s = es->RawState();
+  PlaceTile(s, 0, 3, 396, 255);  // no ring I Sector exists yet
+  const size_t ships = s.unit_registry.size();
+  s.unit_registry.push_back(
+      Unit{s.current_player, ShipType::INTERCEPTOR, 396, 0, 1});
+  s.black_hole_unit = static_cast<uint8_t>(ships);
+  es->RestoreFromSnapshot(SetupConfig{}, s, EclipseState::PendingRandomEvent::black_hole_roll);
+  state->ApplyAction(6);
+  SPIEL_CHECK_EQ(es->RawState().unit_registry.size(), ships);
+}
+
 // A Cruiser found in a Black Hole appears there, not in a home Sector.
 void BlackHoleCruiserAppearsInPlaceTest() {
   std::shared_ptr<const Game> game;
@@ -5218,6 +5233,7 @@ int main(int argc, char** argv) {
   RUN_TEST(PulsarForgetsOnLostControlTest);
   RUN_TEST(BlackHoleDieAndReturnTest);
   RUN_TEST(BlackHoleCruiserAppearsInPlaceTest);
+  RUN_TEST(BlackHoleNowhereToTeleportTest);
   RUN_TEST(SupernovaExplodesBelowRoundTest);
   RUN_TEST(SupernovaReturnsCubesAtOnceTest);
   RUN_TEST(EliminatedFirstPasserDoesNotStartTheRoundTest);

@@ -313,10 +313,11 @@ void ResolveBlackHoleDie(::State& state, int roll) {
     unit.return_round = state.current_round + (roll <= 3 ? 1 : 2);
     destroyed = unit.return_round > 8;
   }
-  unit.sector_id = destroyed ? kGraveyardSectorId : limbo;
-  if (!now || destroyed || BlackHoleDestinations(state, unit).empty()) {
-    state.black_hole_unit = 255;
-  }
+  unit.sector_id = limbo;
+  // Galactic Events rules: with no suitable Sector the ship returns to the supply.
+  destroyed = destroyed || (now && BlackHoleDestinations(state, unit).empty());
+  if (destroyed) unit.sector_id = kGraveyardSectorId;
+  if (!now || destroyed) state.black_hole_unit = 255;
   // The ship's activation is over, so no registry index is still in use.
   if (destroyed) FlushDestroyedShips(state);
 }
