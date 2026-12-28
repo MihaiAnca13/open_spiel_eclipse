@@ -78,22 +78,25 @@ namespace open_spiel::eclipse
             return own_ships.test(sector_id) && !enemy_ships.test(sector_id);
         }
 
-        // Advances or terminates the structural action machine loop tracking context.
-        void end_influence_activation(State& state)
+        // Whether the running Influence Action, if any, still allows this cell.
+        bool activation_allows(const ::State& state, uint8_t cell, bool placing)
         {
-            if (state.influence_state.activations_remaining > 0)
-            {
-                --state.influence_state.activations_remaining;
-            }
+            const InfluenceState& is = state.influence_state;
+            if (is.phase != InfluenceState::Phase::choose_influence) return true;
+            if (std::find(is.used_cells.begin(), is.used_cells.end(), cell) != is.used_cells.end()) return false;
+            return is.activations_remaining > 0 || (placing && is.discs_returned > 0);
+        }
 
-            if (state.influence_state.activations_remaining == 0)
+        void continue_or_end_influence(::State& state)
+        {
+            InfluenceState& is = state.influence_state;
+            if (is.activations_remaining == 0 && is.discs_returned == 0)
             {
-                state.influence_state.phase = InfluenceState::Phase::inactive;
-                state.influence_state.player_id = 255;
+                is = InfluenceState{};
             }
             else
             {
-                state.influence_state.phase = InfluenceState::Phase::choose_influence;
+                is.phase = InfluenceState::Phase::choose_influence;
             }
         }
 
@@ -117,7 +120,7 @@ namespace open_spiel::eclipse
                 is.pending_returns.erase(is.pending_returns.begin());
             }
 
-            end_influence_activation(state);
+            continue_or_end_influence(state);
         }
 
     } // namespace
@@ -287,6 +290,7 @@ namespace open_spiel::eclipse
     {
         if (player_id >= state.players.size()) return false;
         const ::Player& player = state.players[player_id];
+        if (!activation_allows(state, galaxy_cell_idx, /*placing=*/true)) return false;
         // Must have discs available on your internal sheet tracker track
         if (player.available_influence_discs() == 0) return false;
 
@@ -334,6 +338,7 @@ namespace open_spiel::eclipse
     bool can_reclaim_from_sector(const ::State& state, uint8_t player_id, uint8_t galaxy_cell_idx)
     {
         if (player_id >= state.players.size()) return false;
+        if (!activation_allows(state, galaxy_cell_idx, /*placing=*/false)) return false;
 
         HexCoord coord = index_to_hex(galaxy_cell_idx);
         const Sector& sector = state.galaxy.at(coord.q, coord.r);
@@ -356,7 +361,11 @@ namespace open_spiel::eclipse
         sector.owner_id = player_id;
         player.disks_on_sectors++;
 
-        end_influence_activation(state);
+        InfluenceState& is = state.influence_state;
+        is.used_cells.push_back(galaxy_cell_idx);
+        if (is.discs_returned > 0) --is.discs_returned;  // finishes moving a disc from another Sector
+        else if (is.activations_remaining > 0) --is.activations_remaining;
+        continue_or_end_influence(state);
         return true;
     }
 
@@ -365,8 +374,15 @@ namespace open_spiel::eclipse
         std::vector<PendingReturn> pending_returns;
         if (!abandon_sector(state, player_id, galaxy_cell_idx, &pending_returns)) return false;
 
-        state.influence_state.player_id = player_id;
-        state.influence_state.pending_returns = std::move(pending_returns);
+        InfluenceState& is = state.influence_state;
+        is.player_id = player_id;
+        is.pending_returns = std::move(pending_returns);
+        if (is.phase == InfluenceState::Phase::choose_influence)
+        {
+            is.used_cells.push_back(galaxy_cell_idx);
+            ++is.discs_returned;
+            --is.activations_remaining;
+        }
 
         // Process the queued returns
         process_pending_returns(state);

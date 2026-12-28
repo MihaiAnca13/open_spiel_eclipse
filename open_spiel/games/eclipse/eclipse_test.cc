@@ -1328,6 +1328,16 @@ void InfluenceFullActionTest() {
   SPIEL_CHECK_EQ(raw.influence_state.activations_remaining, 1);
   SPIEL_CHECK_TRUE(raw.influence_state.phase == InfluenceState::Phase::choose_influence);
 
+  // One activation per Sector (rulebook.md:1127), but the reclaimed disc may still
+  // land elsewhere on the same activation, even once none are left.
+  raw.influence_state.activations_remaining = 0;
+  raw.unit_registry.push_back(Unit{0, ShipType::INTERCEPTOR, 108, 0});
+  SPIEL_CHECK_FALSE(can_influence_to_sector(raw, 0, hex_to_index(1, 0)));
+  raw.influence_state.used_cells.clear();
+  SPIEL_CHECK_TRUE(can_influence_to_sector(raw, 0, hex_to_index(1, 0)));
+  raw.influence_state.discs_returned = 0;
+  SPIEL_CHECK_FALSE(can_influence_to_sector(raw, 0, hex_to_index(1, 0)));
+
   // Stop early!
   legal = state->LegalActions();
   Action stop_act = -1;

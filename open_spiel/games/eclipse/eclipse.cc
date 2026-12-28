@@ -2225,10 +2225,7 @@ void EclipseState::ApplyInfluenceSubAction(Action action_id) {
   const uint8_t player = s.influence_state.player_id;
 
   if (action_id == action_influence_stop) {
-    s.influence_state.phase = ::InfluenceState::Phase::inactive;
-    s.influence_state.player_id = 255;
-    s.influence_state.activations_remaining = 0;
-    s.influence_state.pending_returns.clear();
+    s.influence_state = ::InfluenceState{};
     return;
   }
 

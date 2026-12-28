@@ -33,6 +33,10 @@ struct InfluenceState
     uint8_t player_id = 255;
     uint8_t activations_remaining = 0;
     std::vector<PendingReturn> pending_returns;
+    // Discs taken off a Sector this Action: the same activation may still place each one.
+    uint8_t discs_returned = 0;
+    // Cells already influenced: one activation per Sector per Action (rulebook.md:1127).
+    std::vector<uint8_t> used_cells;
 };
 
 NLOHMANN_JSON_SERIALIZE_ENUM(InfluenceState::Phase, {
@@ -41,7 +45,7 @@ NLOHMANN_JSON_SERIALIZE_ENUM(InfluenceState::Phase, {
     {InfluenceState::Phase::choose_return_track, "choose_return_track"},
 });
 
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InfluenceState, phase, player_id, activations_remaining, pending_returns);
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(InfluenceState, phase, player_id, activations_remaining, pending_returns, discs_returned, used_cells);
 
 namespace open_spiel::eclipse
 {
