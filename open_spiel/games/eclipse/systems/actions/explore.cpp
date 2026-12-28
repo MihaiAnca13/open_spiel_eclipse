@@ -172,7 +172,7 @@ ShipPartId part_for_discovery_bit(DiscoveryBit b) {
 bool player_has_available_ship(const State& state, uint8_t player_id, ShipType ship_type, uint8_t max_supply) {
     uint8_t active_count = 0;
     for (const Unit& unit : state.unit_registry) {
-        if (unit.player_id == player_id && unit.type == ship_type) {
+        if (unit.player_id == player_id && unit.type == ship_type && unit.sector_id != kGraveyardSectorId) {
             ++active_count;
             if (active_count >= max_supply) return false;
         }
@@ -634,6 +634,11 @@ bool resolve_explore_discovery(State& state, uint8_t player_id, bool take_reward
     return true;
 }
 
+bool can_use_discovery(const State& state, uint8_t player_id, DiscoveryBit drawn) {
+    return drawn != DiscoveryBit::ANCIENT_CRUISER ||
+           player_has_available_ship(state, player_id, ShipType::CRUISER, 4);
+}
+
 bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, DiscoveryBit drawn) {
     if (player_id >= state.players.size()) return false;
     Player& player = state.players[player_id];
@@ -654,7 +659,7 @@ bool apply_discovery_reward(State& state, uint8_t player_id, Sector& sector, Dis
             return grant_ancient_tech(state, player);
 
         case DiscoveryBit::ANCIENT_CRUISER:
-            if (!player_has_available_ship(state, player_id, ShipType::CRUISER, 4)) return false;
+            if (!can_use_discovery(state, player_id, drawn)) return false;
             state.unit_registry.push_back(Unit{
                 .player_id = player_id,
                 .type = ShipType::CRUISER,

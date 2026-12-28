@@ -147,6 +147,9 @@ void end_explore_activation(::State& state);
 // VP-side up instead.
 bool apply_discovery_reward(::State& state, uint8_t player_id, ::Sector& sector, DiscoveryBit drawn);
 
+// An Ancient Cruiser is one of the player's Unbuilt Cruisers (rulebook.md:555): without any, only 2 VP.
+bool can_use_discovery(const ::State& state, uint8_t player_id, DiscoveryBit drawn);
+
 } // namespace open_spiel::eclipse
 
 #endif //ECLIPSE_EXPLORE_H

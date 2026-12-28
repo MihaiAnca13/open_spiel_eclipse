@@ -3740,6 +3740,11 @@ void MagellanColonyShipAndFourthTechTest() {
   SPIEL_CHECK_TRUE(player.mag_disc_used);
   TakeHomeDiscovery(s, 0, /*take_reward=*/true);
   SPIEL_CHECK_EQ(player.resources.materials, 6);
+  // An Ancient Cruiser needs an Unbuilt Cruiser (rulebook.md:555); one destroyed this Combat is back in supply.
+  for (int i = 0; i < 4; ++i) s.unit_registry.push_back(Unit{0, ShipType::CRUISER, 1, 0});
+  SPIEL_CHECK_FALSE(can_use_discovery(s, 0, DiscoveryBit::ANCIENT_CRUISER));
+  s.unit_registry[0].sector_id = kGraveyardSectorId;
+  SPIEL_CHECK_TRUE(can_use_discovery(s, 0, DiscoveryBit::ANCIENT_CRUISER));
 }
 
 void LyraShrinesGrantWormholeGeneratorTest() {

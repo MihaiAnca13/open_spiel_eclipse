@@ -1104,7 +1104,7 @@ std::vector<Action> EclipseState::ExploreLegalActions() const {
       break;
     }
     case ExplorePhase::discovery_reward: {
-      actions.push_back(explore_discovery_reward);
+      if (can_use_discovery(s, es.player_id, s.current_revealed_discovery)) actions.push_back(explore_discovery_reward);
       actions.push_back(explore_discovery_vp);
       break;
     }
@@ -2755,7 +2755,9 @@ std::vector<Action> EclipseState::CombatLegalActions() const {
     }
     case CombatState::Phase::discovery_award: {
       if (cs.discovery_decision_player != kNoPlayer) {
-        actions.push_back(action_combat_discovery_reward);
+        if (can_use_discovery(s, cs.discovery_decision_player, s.current_revealed_discovery)) {
+          actions.push_back(action_combat_discovery_reward);
+        }
         actions.push_back(action_combat_discovery_vp);
       } else {
         actions.push_back(action_combat_continue);

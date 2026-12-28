@@ -70,6 +70,7 @@ bool SectorTied(DiscoveryBit drawn) {
 
 bool CanTakeHomeDiscovery(const ::State& state, uint8_t player_id) {
     const DiscoveryBit drawn = state.players[player_id].pending_discoveries[0];
+    if (!can_use_discovery(state, player_id, drawn)) return false;
     return !SectorTied(drawn) || HomeDiscoveryCell(state, player_id) >= 0 ||
            BlackHoleDiscovery(const_cast<::State&>(state), drawn) != nullptr;
 }
