@@ -28,11 +28,17 @@ ROOT = Path(__file__).resolve().parent
 EVAL_SEED = 1_900_000_000  # the same deals every time, so evals compare
 
 
-def selfplay(a, *args):
-    # stderr passes through, so engine errors land in the run's log.
-    out = subprocess.run([a.selfplay, *map(str, args), "--threads", str(a.threads)],
-                         check=True, stdout=subprocess.PIPE, text=True)
-    return json.loads(out.stdout.strip().splitlines()[-1])
+def selfplay(a, *args, seed):
+    # stderr passes through, so engine errors land in the run's log. One bad game is skipped
+    # there; a crash or hang takes the whole batch, which is played again on other deals.
+    for attempt in range(3):
+        try:
+            out = subprocess.run([a.selfplay, *map(str, args), "--seed", str(seed + attempt * 500_000), "--threads", str(a.threads)],
+                                 check=True, stdout=subprocess.PIPE, text=True, timeout=3600)
+            return json.loads(out.stdout.strip().splitlines()[-1])
+        except (subprocess.SubprocessError, ValueError, IndexError) as error:
+            print(f"BATCH FAILED (try {attempt + 1} of 3): {error}", flush=True)
+    raise RuntimeError("three failed batches in a row")
 
 
 def autocast(device):
@@ -139,9 +145,10 @@ def main():
         t0 = time.time()
         path = run / "samples" / f"gen{gen:04d}.bin"
         stats = selfplay(a, "--games", a.games if model else a.teach_games, "--out", path,
-                         "--players", ",".join(map(str, a.players)), "--seed", a.seed + gen * 1_000_000, "--rollout-mix", a.rollout_mix,
+                         "--players", ",".join(map(str, a.players)), "--rollout-mix", a.rollout_mix,
                          *(["--net", net] if model else ["--teach"]),
-                         *(["--full", a.full] if a.full else []), *(["--fast", a.fast] if a.fast else []))
+                         *(["--full", a.full] if a.full else []), *(["--fast", a.fast] if a.fast else []),
+                         seed=a.seed + gen * 1_000_000)
         t1 = time.time()
         s = load_samples(path)
         n = len(s["count"])
@@ -167,9 +174,12 @@ def main():
         if gen == 0:
             shutil.copy(net, past)
         elif a.eval_every and (gen + 1) % a.eval_every == 0:
-            line["match"] = {str(ref): {n: selfplay(a, "--match", net, ref, "--games", a.eval_games, "--sims", a.sims,
-                                                    "--players", n, "--seed", EVAL_SEED) for n in a.players}
-                             for ref in [past, *a.ref]}
+            try:
+                line["match"] = {str(ref): {n: selfplay(a, "--match", net, ref, "--games", a.eval_games, "--sims", a.sims,
+                                                        "--players", n, seed=EVAL_SEED) for n in a.players}
+                                 for ref in [past, *a.ref]}
+            except RuntimeError as error:  # a match only informs: training goes on
+                line["match"] = str(error)
             shutil.copy(net, past)
         save(state, gen + 1, model, opt)
         sizes.append((path, len(fresh["count"])))

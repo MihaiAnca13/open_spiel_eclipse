@@ -9,6 +9,7 @@
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -130,30 +131,36 @@ void SelfPlay(const Net* net, uint64_t seed, int players, const Params& p, bool 
   std::vector<float> priors;
   int seat = -1, decisions = 0;
   bool full = false;
-  Advance(s.get(), &luck, &legal);
-  while (!legal.empty()) {
-    const int player = s->CurrentPlayer();
-    Shares q{};
-    std::vector<uint32_t> visits;
-    if (teach) {
-      full = search.rng.below(8) == 0;
-      ScriptedPriors(*s, legal, &priors);
-      for (float x : priors) visits.push_back(1 + 1e6f * x);
-    } else {
-      if (player != seat) full = search.rng.uniform() < p.full_prob;
-      visits = search.Decide(*s, legal, full ? p.full_sims : p.fast_sims, p, full, &q);
-    }
-    seat = player;
-    if (full) {
-      Encode(*s, player, legal, &e);
-      game.Add(e, visits);
-      recorded.push_back({player, q});
-    }
-    const int pick = Pick(visits, teach || decisions < p.sample_moves, &search.rng);
-    ++decisions;
-    s->ApplyAction(legal[pick]);
+  try {
     Advance(s.get(), &luck, &legal);
-    search.Played(pick, *s, legal);
+    while (!legal.empty()) {
+      const int player = s->CurrentPlayer();
+      Shares q{};
+      std::vector<uint32_t> visits;
+      if (teach) {
+        full = search.rng.below(8) == 0;
+        ScriptedPriors(*s, legal, &priors);
+        for (float x : priors) visits.push_back(1 + 1e6f * x);
+      } else {
+        if (player != seat) full = search.rng.uniform() < p.full_prob;
+        visits = search.Decide(*s, legal, full ? p.full_sims : p.fast_sims, p, full, &q);
+      }
+      seat = player;
+      if (full) {
+        Encode(*s, player, legal, &e);
+        game.Add(e, visits);
+        recorded.push_back({player, q});
+      }
+      const int pick = Pick(visits, teach || decisions < p.sample_moves, &search.rng);
+      ++decisions;
+      s->ApplyAction(legal[pick]);
+      Advance(s.get(), &luck, &legal);
+      search.Played(pick, *s, legal);
+    }
+  } catch (const std::exception& error) {  // the moves so far, to replay the game up to the error
+    std::string moves;
+    for (Action a : s->History()) moves += " " + std::to_string(a);
+    throw std::runtime_error(std::string(error.what()) + "\n  moves:" + moves);
   }
   tally->searched += decisions;
   CountEnd(*s, tally);
@@ -224,6 +231,7 @@ float Match(const Bot& a, const Bot& b, int a_seat, uint64_t seed, int players, 
 }  // namespace
 
 int main(int argc, char** argv) {
+  open_spiel::SetErrorHandler([](const std::string& error) { throw std::runtime_error(error); });
   std::string net_path, out, a, b;
   int games = 0, threads = std::max(1u, std::thread::hardware_concurrency());
   uint64_t seed = 1;
@@ -272,14 +280,22 @@ int main(int argc, char** argv) {
   std::vector<Columns> parts(a.empty() ? jobs : 0);
   Tally total;
   std::mutex mutex;
-  std::atomic<int> job{0};
+  std::atomic<int> job{0}, failed{0};
   std::vector<std::thread> pool;
   for (int t = 0; t < threads; ++t) {
     pool.emplace_back([&] {
       Tally tally;
       for (int i; (i = job++) < jobs;) {
-        if (a.empty()) SelfPlay(net.get(), seed + i, players[i % players.size()], p, teach, &parts[i], &tally);
-        else share[i] = Match(*bot_a, *bot_b, i % seats, seed + i / seats, seats, p, &tally, &lead[i]);
+        try {
+          if (a.empty()) SelfPlay(net.get(), seed + i, players[i % players.size()], p, teach, &parts[i], &tally);
+          else share[i] = Match(*bot_a, *bot_b, i % seats, seed + i / seats, seats, p, &tally, &lead[i]);
+        } catch (const std::exception& error) {  // drop this game (of a match: its deal) and go on
+          share[i] = NAN;
+          ++failed;
+          const bool match = !a.empty();
+          fprintf(stderr, "GAME SKIPPED: seed %llu, %d players: %s\n", (unsigned long long)(match ? seed + i / seats : seed + i),
+                  match ? seats : players[i % players.size()], error.what());
+        }
       }
       std::lock_guard<std::mutex> lock(mutex);
       total.games += tally.games; total.seats += tally.seats; total.unfinished += tally.unfinished; total.steps += tally.steps;
@@ -291,7 +307,11 @@ int main(int argc, char** argv) {
   if (!a.empty()) {
     double mean = 0, var = 0, ahead = 0;  // error over deals: the games of a deal are related
     std::vector<double> deal(games);
-    for (int i = 0; i < jobs; ++i) deal[i / seats] += share[i] / seats, ahead += lead[i] / jobs;
+    for (int i = 0; i < jobs; ++i) deal[i / seats] += share[i] / seats;
+    for (int i = 0; i < jobs; ++i) if (!std::isnan(deal[i / seats])) ahead += lead[i];
+    deal.erase(std::remove_if(deal.begin(), deal.end(), [](double d) { return std::isnan(d); }), deal.end());
+    games = deal.size();
+    ahead /= std::max(1, games * seats);
     for (double d : deal) mean += d / games;
     for (double d : deal) var += (d - mean) * (d - mean);
     printf("{\"share\": %.4f, \"se\": %.4f, \"vp_lead\": %.2f, ", mean, games > 1 ? std::sqrt(var / (games - 1) / games) : 0, ahead);
@@ -301,6 +321,6 @@ int main(int argc, char** argv) {
     all.Write(out);
     printf("{\"samples\": %d, \"decisions\": %.0f, ", all.n, double(total.searched) / total.games);
   }
-  printf("\"games\": %ld, \"unfinished\": %ld, \"steps\": %.0f, \"vp\": %.1f, \"eliminated\": %.3f, \"seconds\": %.1f}\n", total.games,
+  printf("\"skipped\": %d, \"games\": %ld, \"unfinished\": %ld, \"steps\": %.0f, \"vp\": %.1f, \"eliminated\": %.3f, \"seconds\": %.1f}\n", failed.load(), total.games,
          total.unfinished, double(total.steps) / total.games, total.vp / total.seats, double(total.eliminated) / total.seats, seconds);
 }
