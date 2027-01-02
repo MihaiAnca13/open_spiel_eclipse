@@ -5209,10 +5209,10 @@ void CombatBotParityTest() {
   SPIEL_CHECK_TRUE(IsExplorableSlot(five, 1, 1));
   for (const HyperlaneLink& link : HYPERLANE_LINKS_5P) {
     const AdjacencyResult there = GetAdjacency(five, {link.q, link.r}, link.edge);
-    SPIEL_CHECK_TRUE(there.to == (HexCoord{link.to_q, link.to_r}));
+    SPIEL_CHECK_EQ(hex_to_index(there.to.q, there.to.r), hex_to_index(link.to_q, link.to_r));
     if (link.q == 0 && link.r == 0) continue;  // two centre edges lead to one tile
     const AdjacencyResult back = GetAdjacency(five, there.to, there.opposite_edge);
-    SPIEL_CHECK_TRUE(back.to == (HexCoord{link.q, link.r}));
+    SPIEL_CHECK_EQ(hex_to_index(back.to.q, back.to.r), hex_to_index(link.q, link.r));
     SPIEL_CHECK_EQ(back.opposite_edge, link.edge);
   }
 }
