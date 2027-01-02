@@ -1,19 +1,17 @@
 """AlphaZero loop. Generation 0 imitates the scripted player and learns results
 from its games; after that self-play (C++, CPU) writes samples and the network trains on
-a window of recent ones (GPU). Every --eval-every generations it plays the best network
-so far: a clear win makes it the new best, which self-play uses; three failures in a row
-stop the run.
+a window of recent ones (GPU). Self-play always uses the newest network. Every --eval-every
+generations it plays the network of the previous match and --ref, for a person to read.
 
     cmake --build az/build -j --target selfplay
     python az/train.py --run az/runs/NAME          # starts, or resumes the folder
 
-Run folder: net.bin (the best network, for C++), new.bin (the one being trained), model.pt (trainer state),
+Run folder: net.bin (the newest network, for C++), past.bin (the one of the last match), model.pt (trainer state),
 samples/genNNNN.bin, log.jsonl (one line per generation).
 """
 
 import argparse
 import json
-import math
 import os
 import shutil
 import struct
@@ -67,8 +65,8 @@ def validate(model, s, batch, device):
     return dict(zip(("val_policy", "val_policy_kl", "val_value", "val_value_constant"), (total / n).round(4)))
 
 
-def save(path, gen, model, opt, failed):
-    torch.save({"gen": gen, "failed": failed, "config": model.config, "model": model.state_dict(),
+def save(path, gen, model, opt):
+    torch.save({"gen": gen, "config": model.config, "model": model.state_dict(),
                 "opt": opt.state_dict()}, f"{path}.tmp")
     os.replace(f"{path}.tmp", path)
 
@@ -90,7 +88,7 @@ def main():
     ap.add_argument("--heads", type=int, default=4)
     ap.add_argument("--graph-layers", type=int, default=1)
     ap.add_argument("--attn-layers", type=int, default=1)
-    ap.add_argument("--eval-every", type=int, default=10, help="generations between matches (0: never; every network is then accepted)")
+    ap.add_argument("--eval-every", type=int, default=10, help="generations between matches (0: never)")
     ap.add_argument("--eval-games", type=int, default=50, help="deals per match, each played once per seat")
     ap.add_argument("--sims", type=int, default=400, help="simulations per move in matches")
     ap.add_argument("--ref", nargs="*", default=["script"], help="match opponents: net files, 'script' or 'none'")
@@ -106,9 +104,9 @@ def main():
     torch.manual_seed(a.seed)
     run = Path(a.run)
     (run / "samples").mkdir(parents=True, exist_ok=True)
-    net, new, state = run / "net.bin", run / "new.bin", run / "model.pt"
+    net, past, state = run / "net.bin", run / "past.bin", run / "model.pt"
     model = opt = window = None
-    first = failed = 0  # failed: promotions missed in a row
+    first = 0
     sizes = []  # (sample file, samples used) still in the window, oldest first
 
     def build(config):
@@ -117,7 +115,7 @@ def main():
 
     if state.exists():
         ck = torch.load(state, map_location=device)
-        first, failed = ck["gen"], ck.get("failed", 0) % 3  # resuming after a stop allows three more
+        first = ck["gen"]
         model, opt = build(ck["config"])
         model.load_state_dict(ck["model"])
         opt.load_state_dict(ck["opt"])
@@ -163,31 +161,23 @@ def main():
         line = {"gen": gen + 1, "selfplay": stats, "samples": n, "window": len(window["count"]), "steps": steps}
         if n >= 20:
             line |= validate(model, held, a.batch, device)
-        export(model, new)
+        export(model, net)
         line |= {"t_selfplay": round(t1 - t0, 1), "t_train": round(time.time() - t1, 1)}
 
-        if gen == 0 or not a.eval_every:
-            shutil.copy(new, net)
-        elif (gen + 1) % a.eval_every == 0:
-            line["match"] = {str(ref): {n: selfplay(a, "--match", new, ref, "--games", a.eval_games, "--sims", a.sims,
+        if gen == 0:
+            shutil.copy(net, past)
+        elif a.eval_every and (gen + 1) % a.eval_every == 0:
+            line["match"] = {str(ref): {n: selfplay(a, "--match", net, ref, "--games", a.eval_games, "--sims", a.sims,
                                                     "--players", n, "--seed", EVAL_SEED) for n in a.players}
-                             for ref in [net, *a.ref]}
-            best = line["match"][str(net)].items()
-            # share * players is 1 at equal strength; the counts weigh the same
-            lead, error = sum(m["share"] * n - 1 for n, m in best), math.hypot(*(m["se"] * n for n, m in best))
-            line["promoted"] = lead > error
-            failed = 0 if line["promoted"] else failed + 1
-            if line["promoted"]:
-                shutil.copy(new, net)
-        save(state, gen + 1, model, opt, failed)
+                             for ref in [past, *a.ref]}
+            shutil.copy(net, past)
+        save(state, gen + 1, model, opt)
         sizes.append((path, len(fresh["count"])))
         while sum(size for _, size in sizes[1:]) >= a.window:  # out of the window for good
             sizes.pop(0)[0].unlink()
         with open(run / "log.jsonl", "a") as f:
             f.write(json.dumps(line) + "\n")
         print(json.dumps(line), flush=True)
-        if failed >= 3:
-            raise SystemExit("three failed promotions in a row: find out why before training on")
 
 
 if __name__ == "__main__":
