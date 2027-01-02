@@ -20,7 +20,9 @@ int main() {
         s = game->DeserializeState(req.at("state").dump());
       } else if (cmd == "new") {
         open_spiel::GameParameters params = {{"rng_seed", open_spiel::GameParameter(req.at("seed").get<int>())}};
-        for (int i = 0; i < 4; ++i) {
+        const int players = req.at("species").size();
+        params["players"] = open_spiel::GameParameter(players);
+        for (int i = 0; i < players; ++i) {
           params["species_p" + std::to_string(i)] = open_spiel::GameParameter(req.at("species").at(i).get<std::string>());
         }
         game = open_spiel::LoadGame("eclipse", params);

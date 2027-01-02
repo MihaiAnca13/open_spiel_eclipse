@@ -47,7 +47,7 @@ using open_spiel::eclipse::CANONICAL_PORTAL_PAIRINGS;
 
 // Setup variants of the bot, fixed for the whole game.
 struct GameOptions {
-    bool hyperlanes = false;       // 4 players only
+    bool hyperlanes = false;       // 4 or 5 players only
     bool rift_cannon = true;       // Rift Cannon Tech and Rift Conductor Part
     bool community_parts = false;  // modded Improved Hull and Phase Shield
     bool community_rep_mod = false;

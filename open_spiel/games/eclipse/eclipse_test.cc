@@ -5197,6 +5197,24 @@ void CombatBotParityTest() {
   state->ApplyAction(0);
   // Ring 3 position the Warped Universe map lacks but the Hyperlane map has.
   SPIEL_CHECK_TRUE(IsExplorableSlot(static_cast<EclipseState*>(state.get())->RawState(), 2, 1));
+  // Five players: every home is on the map, and lanes join 208-205 both ways.
+  game = LoadGame("eclipse(players=5,hyperlanes=true)");
+  state = game->NewInitialState();
+  state->ApplyAction(0);
+  const ::State& five = static_cast<EclipseState*>(state.get())->RawState();
+  for (const auto& [q, r] : HYPERLANE_ABSENT_CELLS_5P) {
+    SPIEL_CHECK_EQ(five.galaxy.at(q, r).sector_id, 0);
+    SPIEL_CHECK_FALSE(IsExplorableSlot(five, q, r));
+  }
+  SPIEL_CHECK_TRUE(IsExplorableSlot(five, 1, 1));
+  for (const HyperlaneLink& link : HYPERLANE_LINKS_5P) {
+    const AdjacencyResult there = GetAdjacency(five, {link.q, link.r}, link.edge);
+    SPIEL_CHECK_TRUE(there.to == (HexCoord{link.to_q, link.to_r}));
+    if (link.q == 0 && link.r == 0) continue;  // two centre edges lead to one tile
+    const AdjacencyResult back = GetAdjacency(five, there.to, there.opposite_edge);
+    SPIEL_CHECK_TRUE(back.to == (HexCoord{link.q, link.r}));
+    SPIEL_CHECK_EQ(back.opposite_edge, link.edge);
+  }
 }
 
 }  // namespace

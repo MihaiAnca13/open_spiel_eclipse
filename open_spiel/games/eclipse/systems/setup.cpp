@@ -159,7 +159,7 @@ void RandomizeSetupForEpisode(std::mt19937_64& rng, SetupConfig& config,
                            &o.community_rep_mod, &o.galactic_events, &o.pass_turn_order}) {
             *flag = coin(rng);
         }
-        o.hyperlanes &= config.players == 4;
+        o.hyperlanes &= config.players == 4 || config.players == 5;
     }
 
     if (randomize_warped) {
@@ -512,9 +512,9 @@ void FinalizeGameSetup(State& state,
             homes_taken |= 1u << (SPECIES_TABLE[static_cast<size_t>(species)].starting_sector - 221);
         }
     }
-    // Hyperlane homes are the bot's 203, 205, 209 and 211.
+    // Hyperlane homes are the bot's 203, 205, 209 and 211, and 201 with 5 players.
     const auto player_positions = state.options.hyperlanes
-        ? std::vector<size_t>{5, 4, 2, 1}
+        ? (player_count == 5 ? std::vector<size_t>{0, 5, 4, 2, 1} : std::vector<size_t>{5, 4, 2, 1})
         : PlayerPositionIndices(player_count);
     for (size_t i = 0; i < player_count; ++i) {
         const Player& player = state.players[i];
