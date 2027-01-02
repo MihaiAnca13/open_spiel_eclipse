@@ -17,7 +17,7 @@
 using Clock = std::chrono::steady_clock;
 using eclipse_az::Action;
 using eclipse_az::EclipseState;
-using eclipse_az::kPlayers;
+constexpr int kSeats = 4;
 
 constexpr int kSelfGames = 400, kVsGames = 400, kMaxThreads = 8;
 
@@ -25,7 +25,7 @@ constexpr int kSelfGames = 400, kVsGames = 400, kMaxThreads = 8;
   if (!(c)) std::printf("FAILED line %d: %s\n", __LINE__, #c), std::exit(1)
 
 struct Stats {
-  double vp[kPlayers] = {}, script_vp = 0, wins = 0, moves = 0, dice = 0, script_us = 0, prune_us = 0;
+  double vp[kSeats] = {}, script_vp = 0, wins = 0, moves = 0, dice = 0, script_us = 0, prune_us = 0;
   long games = 0, finished = 0, eliminated = 0, script_calls = 0, prune_calls = 0;
   std::vector<int> before, after;
 };
@@ -86,7 +86,7 @@ void Play(int seed, int solo, Stats* st) {
   ++st->finished;
   const std::vector<double> returns = state->Returns();
   const double top = *std::max_element(returns.begin(), returns.end());
-  for (int p = 0; p < kPlayers; ++p) {
+  for (int p = 0; p < kSeats; ++p) {
     st->vp[p] += returns[p];
     if (solo < 0 || p == solo) st->eliminated += es->RawState().players[p].eliminated;
   }
@@ -103,12 +103,12 @@ Stats Run(int games, bool solo) {
   std::atomic<int> next{0};
   for (int t = 0; t < threads; ++t)
     pool.emplace_back([&, t] {
-      for (int g; (g = next++) < games;) Play(g + 1, solo ? g % kPlayers : -1, &part[t]);
+      for (int g; (g = next++) < games;) Play(g + 1, solo ? g % kSeats : -1, &part[t]);
     });
   for (auto& th : pool) th.join();
   Stats sum;
   for (const Stats& s : part) {
-    for (int p = 0; p < kPlayers; ++p) sum.vp[p] += s.vp[p];
+    for (int p = 0; p < kSeats; ++p) sum.vp[p] += s.vp[p];
     sum.script_vp += s.script_vp, sum.wins += s.wins, sum.moves += s.moves, sum.dice += s.dice;
     sum.script_us += s.script_us, sum.prune_us += s.prune_us;
     sum.games += s.games, sum.finished += s.finished, sum.eliminated += s.eliminated;
@@ -138,12 +138,12 @@ void Report(const char* name, Stats& s, int seats) {
 
 int main() {
   Stats self = Run(kSelfGames, false);
-  Report("four scripted", self, kPlayers);
+  Report("four scripted", self, kSeats);
   Stats vs = Run(kVsGames, true);
   Report("one scripted vs three random", vs, 1);
   std::printf("  scripted win share %.3f, scripted VP %.1f\n", vs.wins / vs.games, vs.script_vp / vs.finished);
   CHECK(self.finished == self.games && vs.finished == vs.games);
   CHECK(vs.wins / vs.games > 0.9);
-  CHECK(self.eliminated < 0.05 * self.games * kPlayers);
+  CHECK(self.eliminated < 0.05 * self.games * kSeats);
   std::printf("OK\n");
 }

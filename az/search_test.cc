@@ -13,7 +13,7 @@ std::atomic<int> searches{0}, follow_ups{0};
 
 void TestGame(int g) {
   int decisions = 0;
-  auto game = open_spiel::LoadGame("eclipse", {{"rng_seed", open_spiel::GameParameter(g + 1)}, {"randomize_races", open_spiel::GameParameter(true)}, {"randomize_modules", open_spiel::GameParameter(true)}});
+  auto game = open_spiel::LoadGame("eclipse", {{"rng_seed", open_spiel::GameParameter(g + 1)}, {"players", open_spiel::GameParameter(2 + g % 5)}, {"randomize_races", open_spiel::GameParameter(true)}, {"randomize_modules", open_spiel::GameParameter(true)}});
   EclipseState s(game);
   Rng rng(g);
   Search search(nullptr, g);
@@ -43,6 +43,7 @@ void TestGame(int g) {
       float sum = 0;
       for (float x : v) sum += x;
       SPIEL_CHECK_FLOAT_NEAR(sum, 1.0, 1e-3);
+      for (int i = s.NumPlayers(); i < kPlayers; ++i) SPIEL_CHECK_EQ(v[i], 0);
       pick = std::max_element(visits.begin(), visits.end()) - visits.begin();
       ++decisions;
       ++searches;
@@ -65,7 +66,7 @@ void TestGame(int g) {
 
 int main() {
   std::vector<std::thread> games;
-  for (int g = 0; g < 12; ++g) games.emplace_back(TestGame, g);
+  for (int g = 0; g < 15; ++g) games.emplace_back(TestGame, g);
   for (auto& t : games) t.join();
   printf("search_test ok: %d searches, %d follow-ups\n", searches.load(), follow_ups.load());
 }

@@ -3858,6 +3858,9 @@ void DiplomacyThroughWarpPortalsNeedsControlTest() {
   SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 0, 1));  // a Ship is not Control
   s.galaxy.at(3, 0).owner_id = 1;
   SPIEL_CHECK_TRUE(can_propose_diplomacy(s, 0, 1));
+  // Ships in the Black Hole are not together in a Sector.
+  for (uint8_t p : {0, 1}) s.unit_registry.push_back(Unit{p, ShipType::CRUISER, BLACK_HOLE_SECTOR, 0});
+  SPIEL_CHECK_TRUE(can_propose_diplomacy(s, 0, 1));
   s.unit_registry.back().sector_id = 381;
   s.unit_registry.back().type = ShipType::STARBASE;  // a Starbase is a Ship
   SPIEL_CHECK_FALSE(can_propose_diplomacy(s, 0, 1));

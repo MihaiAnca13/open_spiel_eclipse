@@ -13,7 +13,7 @@ namespace eclipse_az {
 using open_spiel::Action;
 using open_spiel::eclipse::EclipseState;
 
-constexpr int kPlayers = 4;
+constexpr int kPlayers = 6;  // the most a game can have; smaller games leave the last seats empty
 
 // Tokens are stored grouped by type in this order; players start with the viewer,
 // then the other seats in seat order.

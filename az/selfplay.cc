@@ -8,6 +8,7 @@
 #include <immintrin.h>
 #include <fstream>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -20,18 +21,20 @@ namespace {
 
 void Usage() {
   fprintf(stderr,
-          "selfplay [--net FILE] --games N --out FILE [--seed S] [--threads T] [--rollout-mix M] [--full N --fast N]\n"
+          "selfplay [--net FILE] --games N --out FILE [--seed S] [--threads T] [--rollout-mix M] [--full N --fast N] [--players 4]\n"
+          "    --players 2,3,4,5,6: player counts, taken in turn game by game\n"
           "    --teach: record the scripted player's games instead of searching\n"
-          "selfplay --match A B --games DEALS --sims N [--seed S] [--threads T]\n"
+          "selfplay --match A B --games DEALS --sims N [--seed S] [--threads T] [--players 4]\n"
           "    A and B are a net file, 'none' (search with scripted playouts), 'script', 'greedy', 'heuristic' or 'random'.\n"
           "    --worlds N: B searches N fixed deals of the hidden tiles instead of re-dealing one tree\n"
-          "    Each deal is played 4 times with A in every seat against three B; A's fair share is 0.25.\n"
+          "    Each deal is played with A in every seat against B in the others; A's fair share is 1 / players.\n"
           "selfplay --layout\n");
   exit(2);
 }
 
-std::unique_ptr<EclipseState> NewGame(uint64_t seed) {
+std::unique_ptr<EclipseState> NewGame(uint64_t seed, int players) {
   auto game = open_spiel::LoadGame("eclipse", {{"rng_seed", open_spiel::GameParameter(static_cast<int>(seed & 0x7fffffff))},
+                                               {"players", open_spiel::GameParameter(players)},
                                                {"randomize_races", open_spiel::GameParameter(true)},
                                                {"randomize_modules", open_spiel::GameParameter(true)}});
   return std::make_unique<EclipseState>(game);
@@ -89,7 +92,7 @@ struct Columns {
 };
 
 struct Tally {
-  long games = 0, unfinished = 0, steps = 0, searched = 0, eliminated = 0;
+  long games = 0, seats = 0, unfinished = 0, steps = 0, searched = 0, eliminated = 0;
   double vp = 0;
 };
 
@@ -107,16 +110,17 @@ int Pick(const std::vector<uint32_t>& visits, bool sample, Rng* rng) {
 
 void CountEnd(const EclipseState& s, Tally* t) {
   ++t->games;
+  t->seats += s.NumPlayers();
   t->steps += s.MoveNumber();
   t->unfinished += s.RawState().current_round <= 8;
   for (const auto& p : s.RawState().players) t->eliminated += p.eliminated;
-  for (double v : s.Returns()) t->vp += std::floor(v) / kPlayers;
+  for (double v : s.Returns()) t->vp += std::floor(v);
 }
 
 // `teach`: no search; the scripted player plays and its preferences are the
 // policy target. Every 8th decision is recorded, as positions in a game are alike.
-void SelfPlay(const Net* net, uint64_t seed, const Params& p, bool teach, Columns* out, Tally* tally) {
-  auto s = NewGame(seed);
+void SelfPlay(const Net* net, uint64_t seed, int players, const Params& p, bool teach, Columns* out, Tally* tally) {
+  auto s = NewGame(seed, players);
   Search search(net, seed ^ 0xA5A5);
   Rng luck(seed + 77);
   Encoding e;
@@ -158,9 +162,9 @@ void SelfPlay(const Net* net, uint64_t seed, const Params& p, bool teach, Column
   const auto vp = s->Returns();
   const float mix = teach ? 1.f : 0.5f;  // half result, half search estimate
   for (const auto& [mover, q] : recorded) {
-    float value[kPlayers], points[kPlayers];
-    for (int i = 0; i < kPlayers; ++i) {
-      const int seat_i = (mover + i) % kPlayers;
+    float value[kPlayers] = {}, points[kPlayers] = {};
+    for (int i = 0; i < players; ++i) {
+      const int seat_i = (mover + i) % players;
       value[i] = mix * won[seat_i] + (1 - mix) * q[seat_i];
       points[i] = std::floor(vp[seat_i]);
     }
@@ -182,8 +186,8 @@ struct Bot {
 };
 
 // One game; `a_seat` is played by A. Best moves only. Returns A's win share.
-float Match(const Bot& a, const Bot& b, int a_seat, uint64_t seed, const Params& p, Tally* tally, double* lead) {
-  auto s = NewGame(seed);
+float Match(const Bot& a, const Bot& b, int a_seat, uint64_t seed, int players, const Params& p, Tally* tally, double* lead) {
+  auto s = NewGame(seed, players);
   Search search[2] = {Search(a.net.get(), seed + 1), Search(b.net.get(), seed + 2)};
   Rng luck(seed + 77);
   std::vector<Action> legal;
@@ -212,7 +216,7 @@ float Match(const Bot& a, const Bot& b, int a_seat, uint64_t seed, const Params&
   CountEnd(*s, tally);
   const auto vp = s->Returns();
   double rest = 0;
-  for (int i = 0; i < kPlayers; ++i) if (i != a_seat) rest += std::floor(vp[i]) / (kPlayers - 1);
+  for (int i = 0; i < players; ++i) if (i != a_seat) rest += std::floor(vp[i]) / (players - 1);
   *lead = std::floor(vp[a_seat]) - rest;
   return Outcome(*s)[a_seat];
 }
@@ -223,6 +227,7 @@ int main(int argc, char** argv) {
   std::string net_path, out, a, b;
   int games = 0, threads = std::max(1u, std::thread::hardware_concurrency());
   uint64_t seed = 1;
+  std::vector<int> players;
   Params p;
   bool teach = false;
   for (int i = 1; i < argc; ++i) {
@@ -236,6 +241,10 @@ int main(int argc, char** argv) {
     else if (k == "--rollout-mix") p.rollout_mix = std::stof(next());
     else if (k == "--full" || k == "--sims") p.full_sims = std::stoi(next());
     else if (k == "--fast") p.fast_sims = std::stoi(next());
+    else if (k == "--players") {
+      std::stringstream list(next());
+      for (std::string n; std::getline(list, n, ',');) players.push_back(std::stoi(n));
+    }
     else if (k == "--teach") teach = true;
     else if (k == "--worlds") p.worlds = std::stoi(next());
     else if (k == "--match") { a = next(); b = next(); }
@@ -246,14 +255,17 @@ int main(int argc, char** argv) {
       return 0;
     } else Usage();
   }
-  if (games <= 0 || (a.empty() && out.empty())) Usage();
+  if (players.empty()) players = {4};
+  for (int n : players) if (n < 2 || n > kPlayers) Usage();
+  if (games <= 0 || (a.empty() ? out.empty() : players.size() > 1)) Usage();
+  const int seats = players[0];  // of a match
 
   const auto start = std::chrono::steady_clock::now();
   std::unique_ptr<Net> net;
   if (!net_path.empty() && !(net = std::unique_ptr<Net>(Net::Load(net_path.c_str())))) return 1;
   std::unique_ptr<Bot> bot_a, bot_b;
   if (!a.empty()) bot_a = std::make_unique<Bot>(a), bot_b = std::make_unique<Bot>(b);
-  const int jobs = a.empty() ? games : games * kPlayers;
+  const int jobs = a.empty() ? games : games * seats;
   std::vector<float> share(jobs);
   std::vector<double> lead(jobs);
   // One slot per game, so the file does not depend on thread timing.
@@ -266,20 +278,20 @@ int main(int argc, char** argv) {
     pool.emplace_back([&] {
       Tally tally;
       for (int i; (i = job++) < jobs;) {
-        if (a.empty()) SelfPlay(net.get(), seed + i, p, teach, &parts[i], &tally);
-        else share[i] = Match(*bot_a, *bot_b, i % kPlayers, seed + i / kPlayers, p, &tally, &lead[i]);
+        if (a.empty()) SelfPlay(net.get(), seed + i, players[i % players.size()], p, teach, &parts[i], &tally);
+        else share[i] = Match(*bot_a, *bot_b, i % seats, seed + i / seats, seats, p, &tally, &lead[i]);
       }
       std::lock_guard<std::mutex> lock(mutex);
-      total.games += tally.games; total.unfinished += tally.unfinished; total.steps += tally.steps;
+      total.games += tally.games; total.seats += tally.seats; total.unfinished += tally.unfinished; total.steps += tally.steps;
       total.searched += tally.searched; total.eliminated += tally.eliminated; total.vp += tally.vp;
     });
   }
   for (auto& t : pool) t.join();
   const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
   if (!a.empty()) {
-    double mean = 0, var = 0, ahead = 0;  // error over deals: the 4 games of a deal are related
+    double mean = 0, var = 0, ahead = 0;  // error over deals: the games of a deal are related
     std::vector<double> deal(games);
-    for (int i = 0; i < jobs; ++i) deal[i / kPlayers] += share[i] / kPlayers, ahead += lead[i] / jobs;
+    for (int i = 0; i < jobs; ++i) deal[i / seats] += share[i] / seats, ahead += lead[i] / jobs;
     for (double d : deal) mean += d / games;
     for (double d : deal) var += (d - mean) * (d - mean);
     printf("{\"share\": %.4f, \"se\": %.4f, \"vp_lead\": %.2f, ", mean, games > 1 ? std::sqrt(var / (games - 1) / games) : 0, ahead);
@@ -290,5 +302,5 @@ int main(int argc, char** argv) {
     printf("{\"samples\": %d, \"decisions\": %.0f, ", all.n, double(total.searched) / total.games);
   }
   printf("\"games\": %ld, \"unfinished\": %ld, \"steps\": %.0f, \"vp\": %.1f, \"eliminated\": %.3f, \"seconds\": %.1f}\n", total.games,
-         total.unfinished, double(total.steps) / total.games, total.vp / total.games, double(total.eliminated) / total.games / kPlayers, seconds);
+         total.unfinished, double(total.steps) / total.games, total.vp / total.seats, double(total.eliminated) / total.seats, seconds);
 }

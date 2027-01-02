@@ -13,6 +13,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 
@@ -57,6 +58,9 @@ namespace {
 // ---- question registry and answer rows --------------------------------------
 enum Type { kBool, kClass, kNum, kOdds };
 enum Attach { kTok, kPairAt, kMove };
+std::vector<int> counts;  // --players
+thread_local int seats = 4;  // in this game
+
 struct Question { std::string name; int type, attach; };
 std::mutex registry_mutex;
 std::vector<Question> registry;
@@ -121,7 +125,7 @@ struct Tokens {
       int rel = 0, type = 0;
       for (int k = 0; k < kRelW; ++k) if (f[kSOwner + k] > .5f) rel = k;
       for (int k = 0; k < kShipTypeW; ++k) if (f[kSType + k] > .5f) type = k;
-      const int owner = rel == 4 ? NPC_PLAYER_ID : (viewer + rel) % kPlayers;
+      const int owner = rel == kPlayers ? NPC_PLAYER_ID : (viewer + rel) % seats;
       groups.push_back({ship0 + i, owner, type, static_cast<int>(std::lround(f[kSDamage] * 8)), at[i]});
     }
     for (int i = 0; i < e.count[kTech]; ++i) {
@@ -129,8 +133,8 @@ struct Tokens {
       for (int k = 0; k < kTechIdW; ++k) if (f[kTId + k] > .5f) tech_of[k] = tech0 + i;
     }
   }
-  int Player(int viewer, int id) const { return player0 + (id - viewer + kPlayers) % kPlayers; }
-  int Blueprint(int viewer, int id, int type) const { return bp0 + (id - viewer + kPlayers) % kPlayers * 4 + type; }
+  int Player(int viewer, int id) const { return player0 + (id - viewer + seats) % seats; }
+  int Blueprint(int viewer, int id, int type) const { return bp0 + (id - viewer + seats) % seats * 4 + type; }
   int Group(int owner, int type, int cell) const {
     for (const auto& g : groups)
       if (g.owner == owner && g.type == type && g.cell == cell) return g.token;
@@ -147,7 +151,7 @@ int CellOf(const ::State& s, uint16_t sector) {
   const HexCoord c = s.galaxy.FindSectorCoord(sector);
   return c.q == -128 ? -1 : hex_to_index(c.q, c.r);
 }
-int Rel(int viewer, int id) { return id == NPC_PLAYER_ID ? 4 : (id - viewer + kPlayers) % kPlayers; }
+int Rel(int viewer, int id) { return id == NPC_PLAYER_ID ? kPlayers : (id - viewer + seats) % seats; }
 
 void AddTech(::State& s, int pid, const TechDefinition& d, int track) {
   ::Player& p = s.players[pid];
@@ -321,7 +325,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
   }
 
   // 7 rivals that can reach my sectors with one Move (or Reaction) now
-  for (int r = 0; r < kPlayers; ++r) {
+  for (int r = 0; r < seats; ++r) {
     const ::Player& p = s.players[r];
     if (r == me || p.eliminated) continue;
     int activations = SPECIES_TABLE[static_cast<size_t>(p.species_id)].activations.move +
@@ -394,7 +398,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
           best = std::min<int>(best, calculate_research_cost(p, def, static_cast<TechCategory>(t)));
       return best;
     };
-    for (int r = 0; r < kPlayers; ++r) {
+    for (int r = 0; r < seats; ++r) {
       const ::Player& p = s.players[r];
       if (r == me || p.eliminated) continue;
       q.Two("21_rival_can_afford", kBool, token, T.Player(me, r), !p.has_tech(def.bit) && p.resources.science >= price(p));
@@ -523,7 +527,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
     for (const auto& g : T.groups)
       if (g.owner == NPC_PLAYER_ID) npc.emplace(g.type, 0);
     int k = 0;
-    for (auto& [t, token] : npc) token = T.bp0 + 4 * kPlayers + k++;
+    for (auto& [t, token] : npc) token = T.bp0 + 4 * seats + k++;
     for (const auto& [o, t] : enemy) {
       const int shield = ShieldForPlayer(s, o, static_cast<ShipType>(t));
       for (int type = 0; type < 4; ++type) {
@@ -556,7 +560,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
 
   // 43 relations, 46 scores, 47 hidden reputation, 48 tie
   const int stored = my.resources.gold + my.resources.science + my.resources.materials;
-  for (int r = 0; r < kPlayers; ++r) {
+  for (int r = 0; r < seats; ++r) {
     const int token = T.Player(me, r);
     const ::Player& p = s.players[r];
     const PlayerScoreBreakdown& v = scores[r];
@@ -574,7 +578,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
     q.Tok("47_hidden_reputation", kNum, token, v.reputation_vp);
     q.Two("48_i_win_tie", kBool, mine, token, stored > p.resources.gold + p.resources.science + p.resources.materials);
     int why = 0;
-    if (p.eliminated) why = 1;
+    if (p.eliminated || seats < 4) why = 1;
     else if (my.traitor_held || p.traitor_held) why = 2;
     else if (!has_freeable_ambassador_slot(my) || !has_freeable_ambassador_slot(p)) why = 3;
     else if (!has_placeable_pop_cube(my) || !has_placeable_pop_cube(p)) why = 4;
@@ -637,7 +641,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
 
   // 54 55 ships in a Black Hole
   if (s.options.galactic_events) {
-    for (int r = 0; r < kPlayers; ++r) {
+    for (int r = 0; r < seats; ++r) {
       int swallowed = 0, first = 9;
       for (const Unit& u : s.unit_registry) {
         if (u.player_id != r || (u.sector_id != BLACK_HOLE_SECTOR && u.sector_id != BLACK_HOLE_BORDER_SECTOR)) continue;
@@ -773,7 +777,7 @@ void Ask(const EclipseState& state, const std::vector<Action>& legal, const Enco
   for (int run = 0; run < kRuns; ++run) {
     EclipseState c(state);
     if (top) {
-      for (int p = 0; p < kPlayers; ++p)
+      for (int p = 0; p < seats; ++p)
         if (p != me) c.MutableRawState().players[p].has_passed = true;
       c.ApplyAction(action_pass);
     }
@@ -835,7 +839,9 @@ struct Columns {  // as selfplay.cc
 };
 
 void Play(uint64_t seed, uint32_t game_id, Columns* out) {
+  seats = counts[game_id % counts.size()];
   auto game = open_spiel::LoadGame("eclipse", {{"rng_seed", open_spiel::GameParameter(static_cast<int>(seed & 0x7fffffff))},
+                                               {"players", open_spiel::GameParameter(seats)},
                                                {"randomize_races", open_spiel::GameParameter(true)},
                                                {"randomize_modules", open_spiel::GameParameter(true)}});
   EclipseState s(game);
@@ -873,13 +879,13 @@ void Play(uint64_t seed, uint32_t game_id, Columns* out) {
   const uint16_t id = last.rows[0].q;
   for (size_t n = 0; n < movers.size(); ++n) {
     const int mover = movers[n];
-    for (int i = 0; i < kPlayers; ++i)  // token 0 is global, then players, viewer first
+    for (int i = 0; i < seats; ++i)  // token 0 is global, then players, viewer first
       out->answers.push_back({first_sample + static_cast<uint32_t>(n), id, static_cast<uint16_t>(1 + i), 0, 0,
-                              static_cast<float>(won[(mover + i) % kPlayers])});
+                              static_cast<float>(won[(mover + i) % seats])});
   }
   for (int mover : movers) {
-    float value[kPlayers], vp[kPlayers] = {};
-    for (int i = 0; i < kPlayers; ++i) value[i] = won[(mover + i) % kPlayers];
+    float value[kPlayers] = {}, vp[kPlayers] = {};
+    for (int i = 0; i < seats; ++i) value[i] = won[(mover + i) % seats];
     Append(&out->value, value, kPlayers);
     Append(&out->vp, vp, kPlayers);
   }
@@ -897,9 +903,14 @@ int main(int argc, char** argv) {
     else if (k == "--out") prefix = v;
     else if (k == "--seed") seed = std::stoull(v);
     else if (k == "--threads") threads = std::stoi(v);
+    else if (k == "--players") {
+      std::stringstream list(v);
+      for (std::string n; std::getline(list, n, ',');) counts.push_back(std::stoi(n));
+    }
   }
+  if (counts.empty()) counts = {4};
   if (games <= 0 || prefix.empty()) {
-    fprintf(stderr, "questions --games N --out PREFIX [--seed S] [--threads T]\n");
+    fprintf(stderr, "questions --games N --out PREFIX [--seed S] [--threads T] [--players 4]\n");
     return 2;
   }
   std::vector<Columns> parts(games);

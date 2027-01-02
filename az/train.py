@@ -24,7 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from model import PLAYERS, Model, append, collate, export, load_samples, losses, take
+from model import Model, append, collate, export, load_samples, losses, take
 
 ROOT = Path(__file__).resolve().parent
 EVAL_SEED = 1_900_000_000  # the same deals every time, so evals compare
@@ -62,7 +62,7 @@ def validate(model, s, batch, device):
         with autocast(device):
             policy, value, _ = losses(model, b)
         entropy = -torch.xlogy(b["policy"], b["policy"]).sum(1).mean()
-        constant = b["value"].sum(1).mean() * math.log(PLAYERS)
+        constant = b["player_mask"].sum(1).float().log().mean()
         total += np.array([policy.item(), (policy - entropy).item(), value.item(), constant.item()]) * len(b["mask"])
     return dict(zip(("val_policy", "val_policy_kl", "val_value", "val_value_constant"), (total / n).round(4)))
 
@@ -78,6 +78,7 @@ def main():
     ap.add_argument("--run", required=True)
     ap.add_argument("--generations", type=int, default=1000, help="how many to run now")
     ap.add_argument("--games", type=int, default=256, help="self-play games per generation")
+    ap.add_argument("--players", type=int, nargs="+", default=[4], help="player counts to train on and to match at")
     ap.add_argument("--threads", type=int, default=os.cpu_count())
     ap.add_argument("--full", type=int, help="simulations of a recorded move (selfplay's default if unset)")
     ap.add_argument("--fast", type=int, help="simulations of the other moves")
@@ -90,7 +91,7 @@ def main():
     ap.add_argument("--graph-layers", type=int, default=1)
     ap.add_argument("--attn-layers", type=int, default=1)
     ap.add_argument("--eval-every", type=int, default=10, help="generations between matches (0: never; every network is then accepted)")
-    ap.add_argument("--eval-games", type=int, default=50, help="deals per match, each played 4 times")
+    ap.add_argument("--eval-games", type=int, default=50, help="deals per match, each played once per seat")
     ap.add_argument("--sims", type=int, default=400, help="simulations per move in matches")
     ap.add_argument("--ref", nargs="*", default=["script"], help="match opponents: net files, 'script' or 'none'")
     ap.add_argument("--teach-games", type=int, default=15000, help="scripted games for generation 0")
@@ -140,7 +141,7 @@ def main():
         t0 = time.time()
         path = run / "samples" / f"gen{gen:04d}.bin"
         stats = selfplay(a, "--games", a.games if model else a.teach_games, "--out", path,
-                         "--seed", a.seed + gen * 1_000_000, "--rollout-mix", a.rollout_mix,
+                         "--players", ",".join(map(str, a.players)), "--seed", a.seed + gen * 1_000_000, "--rollout-mix", a.rollout_mix,
                          *(["--net", net] if model else ["--teach"]),
                          *(["--full", a.full] if a.full else []), *(["--fast", a.fast] if a.fast else []))
         t1 = time.time()
@@ -168,10 +169,13 @@ def main():
         if gen == 0 or not a.eval_every:
             shutil.copy(new, net)
         elif (gen + 1) % a.eval_every == 0:
-            line["match"] = {str(ref): selfplay(a, "--match", new, ref, "--games", a.eval_games, "--sims", a.sims,
-                                                "--seed", EVAL_SEED) for ref in [net, *a.ref]}
-            best = line["match"][str(net)]
-            line["promoted"] = best["share"] - 0.25 > best["se"]  # 0.25: equal strength, one seat of four
+            line["match"] = {str(ref): {n: selfplay(a, "--match", new, ref, "--games", a.eval_games, "--sims", a.sims,
+                                                    "--players", n, "--seed", EVAL_SEED) for n in a.players}
+                             for ref in [net, *a.ref]}
+            best = line["match"][str(net)].items()
+            # share * players is 1 at equal strength; the counts weigh the same
+            lead, error = sum(m["share"] * n - 1 for n, m in best), math.hypot(*(m["se"] * n for n, m in best))
+            line["promoted"] = lead > error
             failed = 0 if line["promoted"] else failed + 1
             if line["promoted"]:
                 shutil.copy(new, net)
