@@ -67,14 +67,21 @@ void RebuildWarpLinks(::State& state, int players_count_override) {
         if (state.options.hyperlanes) {
             // The base kinds are the Warped Universe map; this one only lacks cells.
             state.layout_kinds.fill(static_cast<uint8_t>(SectorType::OUTER));
-            for (const auto& [q, r] : HYPERLANE_ABSENT_CELLS) {
-                state.layout_kinds[hex_to_index(q, r)] = static_cast<uint8_t>(SectorType::WARP);
-            }
-            for (const HyperlaneLink& link : HYPERLANE_LINKS) {
-                const int idx = hex_to_index(link.q, link.r) * 6 + link.edge;
-                state.warp_link_dest_cell[idx] =
-                    static_cast<uint8_t>(hex_to_index(link.to_q, link.to_r));
-                state.warp_link_dest_dir[idx] = static_cast<uint8_t>(link.to_edge);
+            const auto lay = [&state](const auto& absent, const auto& links) {
+                for (const auto& [q, r] : absent) {
+                    state.layout_kinds[hex_to_index(q, r)] = static_cast<uint8_t>(SectorType::WARP);
+                }
+                for (const HyperlaneLink& link : links) {
+                    const int idx = hex_to_index(link.q, link.r) * 6 + link.edge;
+                    state.warp_link_dest_cell[idx] =
+                        static_cast<uint8_t>(hex_to_index(link.to_q, link.to_r));
+                    state.warp_link_dest_dir[idx] = static_cast<uint8_t>(link.to_edge);
+                }
+            };
+            if (state.players.size() == 5) {
+                lay(HYPERLANE_ABSENT_CELLS_5P, HYPERLANE_LINKS_5P);
+            } else {
+                lay(HYPERLANE_ABSENT_CELLS, HYPERLANE_LINKS);
             }
         }
         if (state.options.galactic_events) LinkNebulas(state);

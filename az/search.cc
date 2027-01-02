@@ -181,7 +181,7 @@ Shares Outcome(const EclipseState& s) {
   Shares out{};
   int winners = 0;
   for (double v : vp) winners += v == best;
-  for (int i = 0; i < kPlayers; ++i) out[i] = vp[i] == best ? 1.f / winners : 0.f;
+  for (size_t i = 0; i < vp.size(); ++i) out[i] = vp[i] == best ? 1.f / winners : 0.f;
   return out;
 }
 
@@ -203,7 +203,8 @@ int Search::NewNode(const EclipseState& s, const std::vector<Action>& legal, con
     Encode(s, player, legal, &encoding_);
     float v[kPlayers];
     net_->Eval(encoding_, &priors_, v);
-    for (int i = 0; i < kPlayers; ++i) (*value)[(player + i) % kPlayers] = (1 - mix) * v[i];
+    const int seats = s.NumPlayers();
+    for (int i = 0; i < seats; ++i) (*value)[(player + i) % seats] = (1 - mix) * v[i];
   } else {
     ScriptedPriors(s, legal, &priors_);
   }

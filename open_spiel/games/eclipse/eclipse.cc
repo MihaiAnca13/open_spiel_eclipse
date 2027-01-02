@@ -774,7 +774,7 @@ SetupConfig EclipseGame::InitialSetupConfig() const {
       nlohmann::json(ParameterValue<std::string>("npc_difficulty")).get<NPCDifficulty>();
   config.warped_universe = GetWarpedUniverseParam();
   config.options = GameOptions{
-      ParameterValue<bool>("hyperlanes") && config.players == 4,
+      ParameterValue<bool>("hyperlanes") && (config.players == 4 || config.players == 5),
       ParameterValue<bool>("rift_cannon"),
       ParameterValue<bool>("community_parts"),
       ParameterValue<bool>("community_rep_mod"),

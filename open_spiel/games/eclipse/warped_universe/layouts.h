@@ -59,6 +59,27 @@ inline constexpr std::array<HyperlaneLink, 31> HYPERLANE_LINKS = {{
     {-4, 2, 5, -1, 4, 3},
     {1, -4, 0, 4, -2, 2},
 }};
+// The same for 5 players (tileAdjacencies_5p.properties).
+inline constexpr std::array<std::pair<int8_t, int8_t>, 15> HYPERLANE_ABSENT_CELLS_5P = {{
+    {-1, 1}, {-1, 2}, {-2, 2}, {-2, 3}, {-3, 3}, {-3, 2}, {-2, 4}, {-3, 4}, {-4, 4}, {-4, 3}, {-3, 5}, {-4, 5}, {-5, 5}, {-5, 4}, {-5, 3}
+}};
+inline constexpr std::array<HyperlaneLink, 15> HYPERLANE_LINKS_5P = {{
+    {0, 0, 4, 1, -1, 4},
+    {0, 1, 4, -2, 1, 0},
+    {0, 1, 3, -1, 0, 5},
+    {-1, 0, 5, 0, 1, 3},
+    {0, 2, 3, -2, 1, 5},
+    {-2, 1, 0, 0, 1, 4},
+    {-2, 1, 5, 0, 2, 3},
+    {-2, 1, 4, -1, 3, 2},
+    {-1, 3, 4, -4, 2, 0},
+    {-1, 3, 3, -3, 1, 5},
+    {-1, 3, 2, -2, 1, 4},
+    {-3, 1, 5, -1, 3, 3},
+    {-1, 4, 3, -4, 2, 5},
+    {-4, 2, 0, -1, 3, 4},
+    {-4, 2, 5, -1, 4, 3},
+}};
 
 inline constexpr std::array<LayoutCell, 127> BASE_LAYOUT_CELLS = {{
     {-6,  0, SectorType::OUTER},

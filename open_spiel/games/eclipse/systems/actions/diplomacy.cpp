@@ -253,7 +253,7 @@ namespace open_spiel::eclipse
     bool sector_has_co_located_players(const ::State& state,
                                         uint8_t a, uint8_t b) {
         for (const Unit& u : state.unit_registry) {
-            if (u.sector_id == 0) continue;
+            if (u.sector_id == 0 || u.sector_id >= BLACK_HOLE_BORDER_SECTOR) continue;  // swallowed or destroyed
             if (u.player_id == a) {
                 if (sector_controlled_by(state, b, u.sector_id) ||
                     sector_has_opponent_ship(state, b, u.sector_id)) {

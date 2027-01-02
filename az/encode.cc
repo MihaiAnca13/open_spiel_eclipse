@@ -222,7 +222,7 @@ enum { kActive = 1, kWarping = 2, kRetreats = 4, kSwallowed = 8 };
 struct Position {
   const ::State& s;
   const EclipseState& state;
-  const int viewer;
+  const int viewer, seats;
   int nhex = 0, ngroup = 0, nbp = 0, ntech = 0;
   Hex hex[GALAXY_CELL_COUNT];
   int16_t hex_of_cell[GALAXY_CELL_COUNT];
@@ -240,13 +240,13 @@ struct Position {
   uint8_t unseen[kTechs] = {};     // copies in the tech bag
   int offset[kTokenTypes];
 
-  int Rel(int id) const {  // 0..3 seat, 4 NPC, 5 none
+  int Rel(int id) const {  // seat, then NPC, then none
     if (id == NPC_PLAYER_ID) return kNpc;
-    return id >= 0 && id < kPlayers ? (id - viewer + kPlayers) % kPlayers : kNpc + 1;
+    return id >= 0 && id < seats ? (id - viewer + seats) % seats : kNpc + 1;
   }
-  int Abs(int rel) const { return (viewer + rel) % kPlayers; }
+  int Abs(int rel) const { return (viewer + rel) % seats; }
   uint8_t PlayerToken(int id) const {
-    return id >= 0 && id < kPlayers ? offset[kPlayer] + Rel(id) : kNone;
+    return id >= 0 && id < seats ? offset[kPlayer] + Rel(id) : kNone;
   }
   uint8_t HexToken(int cell) const {
     return cell >= 0 && cell < GALAXY_CELL_COUNT && hex_of_cell[cell] >= 0
@@ -281,7 +281,7 @@ struct Position {
     return offset[kBlueprint] + npc_bp[type - 4];
   }
 
-  Position(const EclipseState& st, int v) : s(st.RawState()), state(st), viewer(v) {
+  Position(const EclipseState& st, int v) : s(st.RawState()), state(st), viewer(v), seats(s.players.size()) {
     BuildBoard();
     BuildShips();
     FindUnseenTiles();
@@ -292,7 +292,7 @@ struct Position {
         tech[ntech++] = i;
       }
     }
-    const int count[kTokenTypes] = {1, kPlayers, nhex, ngroup, nbp, ntech};
+    const int count[kTokenTypes] = {1, seats, nhex, ngroup, nbp, ntech};
     int at = 0;
     for (int t = 0; t < kTokenTypes; ++t) {
       offset[t] = at;
@@ -337,7 +337,7 @@ struct Position {
       if (u.type == ShipType::ANCIENT) ++h.ancients;
     }
     bool draco[kPlayers], cloak[kPlayers], generator[kPlayers];
-    for (int p = 0; p < kPlayers; ++p) {
+    for (int p = 0; p < seats; ++p) {
       const ::Player& pl = s.players[p];
       draco[p] = pl.species_id == Species::DESCENDANTS_OF_DRACO;
       cloak[p] = pl.has_tech(TechBit::CLOAKING_DEVICE);
@@ -353,11 +353,11 @@ struct Position {
       // Ancients and the Descendants of Draco coexist.
       if (h.ancients && h.ancients == h.ships[kNpc]) {
         bool fought = false;
-        for (int p = 0; p < kPlayers; ++p) fought |= h.ships[p] && !draco[p];
+        for (int p = 0; p < seats; ++p) fought |= h.ships[p] && !draco[p];
         if (!fought) --present;
       }
       h.contested = present > 1;
-      for (int p = 0; p < kPlayers; ++p) {
+      for (int p = 0; p < seats; ++p) {
         int opp = total - h.movers[p];
         if (draco[p]) opp -= h.ancients;
         h.pinned[p] = cloak[p] ? opp / 2 : opp;
@@ -375,7 +375,7 @@ struct Position {
         adj[d] = GetAdjacency(s, index_to_hex(h.cell), d);
         h.frontier |= has_edge(h.edges, d) && IsExplorableSlot(s, adj[d].to.q, adj[d].to.r);
       }
-      for (int p = 0; p < kPlayers; ++p) {
+      for (int p = 0; p < seats; ++p) {
         if (s.players[p].eliminated) continue;
         if (h.sector->owner_id != p && !(h.can_leave >> p & 1)) continue;
         for (int d = 0; d < 6; ++d) {
@@ -491,7 +491,7 @@ struct Position {
       group_of_unit[i] = k;
       if (g.type >= 4) npc_present[g.type - 4] = true;
     }
-    nbp = kPlayers * 4;
+    nbp = seats * 4;
     for (int t = 0; t < 3; ++t) {
       if (npc_present[t]) npc_bp[t] = nbp++;
     }
@@ -548,6 +548,7 @@ void WriteGlobal(const Position& P, float* f) {
   Put(f, kGRepBag, s.reputation_tiles.size(), 33);
   for (int i = 0; i < kTechs; ++i) Put(f, kGTechUnseen + i, P.unseen[i], 5);
   for (uint8_t m : s.minor_species_pool) Hot(f, kGMinorPool, m, kMinorW);
+  Hot(f, kGPlayers, P.seats - 2, 5);
   Put(f, kGPassed, s.pass_order.size(), 4);
   for (int i = 0; i < 30; ++i) Put(f, kGRevealedCounts + i, s.revealed_discovery_counts[i], 3);
   uint64_t shown = static_cast<uint64_t>(s.current_revealed_discovery);
@@ -555,8 +556,8 @@ void WriteGlobal(const Position& P, float* f) {
   const auto& owed = s.players[P.viewer].pending_discoveries;
   if (!owed.empty()) shown = static_cast<uint64_t>(owed[0]);
   Hot(f, kGRevealed, shown ? __builtin_ctzll(shown) : -1, 31);
-  for (int a = 0; a < kPlayers; ++a) {
-    for (int b = 0; b < kPlayers; ++b) {
+  for (int a = 0; a < P.seats; ++a) {
+    for (int b = 0; b < P.seats; ++b) {
       if (s.diplomacy_declined_this_turn_mask >> (P.Abs(a) * MAX_PLAYERS + P.Abs(b)) & 1) {
         f[kGDeclined + a * kPlayers + b] = 1;
       }
@@ -665,7 +666,7 @@ bool Connected(const Position& P, int a, int b) {
     const Hex& h = P.hex[i];
     if (!h.sector) continue;
     portal_a |= h.portal && h.sector->owner_id == a;
-    portal_b |= h.portal && (h.sector->owner_id == b || h.ships[b]);
+    portal_b |= h.portal && h.sector->owner_id == b;
     if (h.sector->owner_id != a || h.ships[b]) continue;
     for (int d = 0; d < 6; ++d) {
       const int j = h.nb[d];
@@ -682,7 +683,7 @@ int DiplomacyWhy(const Position& P, int a, int b) {
   const ::State& s = P.s;
   const ::Player& p = s.players[a];
   const ::Player& q = s.players[b];
-  if (a == b || p.eliminated || q.eliminated) return kDipSelfOrOut;
+  if (a == b || p.eliminated || q.eliminated || P.seats < 4) return kDipSelfOrOut;  // needs four players
   if (p.traitor_held || q.traitor_held) return kDipTraitor;
   if (!has_freeable_ambassador_slot(p) || !has_freeable_ambassador_slot(q)) return kDipNoSlot;
   if (!has_placeable_pop_cube(p) || !has_placeable_pop_cube(q)) return kDipNoCube;
@@ -707,7 +708,7 @@ void WritePlayers(const Position& P, float* f) {
   const ::State& s = P.s;
   const auto scores = compute_all_player_scores(s);
   const int actor = P.state.CurrentPlayer();
-  for (int rel = 0; rel < kPlayers; ++rel, f += kPlayerW) {
+  for (int rel = 0; rel < P.seats; ++rel, f += kPlayerW) {
     const int id = P.Abs(rel);
     const ::Player& p = s.players[id];
     const SpeciesData& sp = SPECIES_TABLE[static_cast<int>(p.species_id)];
@@ -919,7 +920,7 @@ void WriteHexes(const Position& P, const Graph& graph, const Mover* movers, floa
   const CombatState& cs = s.combat_state;
   const bool combat = cs.phase != CombatState::Phase::inactive;
   uint8_t travel[kPlayers][GALAXY_CELL_COUNT];
-  for (int p = 0; p < kPlayers; ++p) {
+  for (int p = 0; p < P.seats; ++p) {
     std::memset(travel[p], 255, P.nhex);
     if (!s.players[p].eliminated) Travel(P, graph, movers[p], p, travel[p]);
   }
@@ -940,7 +941,7 @@ void WriteHexes(const Position& P, const Graph& graph, const Mover* movers, floa
                            : std::clamp(dist - 1, 0, 2);
       Put(f, kHTilesLeft, P.tiles_left[std::clamp(ring, 0, 2)], 16);
     }
-    for (int rel = 0; rel < kPlayers; ++rel) {
+    for (int rel = 0; rel < P.seats; ++rel) {
       const int p = P.Abs(rel);
       f[kHExploreGen + rel] = P.can_explore_gen[h.cell] >> p & 1;
       f[kHExplore + rel] = P.can_explore[h.cell] >> p & 1;
@@ -985,7 +986,7 @@ void WriteHexes(const Position& P, const Graph& graph, const Mover* movers, floa
     if (feature == SectorFeature::PULSAR) {
       const int k = sec.sector_id - 393;
       f[kHPulsarLast + s.pulsar_action[k]] = 1;
-      for (int rel = 0; rel < kPlayers; ++rel) {
+      for (int rel = 0; rel < P.seats; ++rel) {
         f[kHPulsarUser + rel] = s.pulsar_user[k] == P.Abs(rel);
         f[kHPulsarUsed + rel] = s.pulsar_used[k] >> P.Abs(rel) & 1;
       }
@@ -1154,7 +1155,7 @@ void WriteBlueprints(const Position& P, float* f) {
     row[kBHitViewer] = HitChance(st.computer, shield);
     Put(row, kBOnBoard, P.units[owner == NPC_PLAYER_ID ? kNpc : owner][type], 8);
   };
-  for (int rel = 0; rel < kPlayers; ++rel) {
+  for (int rel = 0; rel < P.seats; ++rel) {
     const int id = P.Abs(rel);
     const ::Player& p = s.players[id];
     for (int type = 0; type < 4; ++type, f += kBlueprintW) {
@@ -1204,7 +1205,7 @@ void WriteTechs(const Position& P, float* f) {
   const TechDefinition probe{TechBit::NONE, "", TechCategory::RARE, 100, 0, 0};
   int discount[kPlayers][kTracks];
   uint64_t owned[kPlayers];
-  for (int rel = 0; rel < kPlayers; ++rel) {
+  for (int rel = 0; rel < P.seats; ++rel) {
     const ::Player& p = s.players[P.Abs(rel)];
     owned[rel] = p.researched_techs_military | p.researched_techs_grid | p.researched_techs_nano;
     for (int t = 0; t < kTracks; ++t) {
@@ -1223,7 +1224,7 @@ void WriteTechs(const Position& P, float* f) {
     }
     Put(f, kTOffered, s.tech_tray[i], 5);
     Put(f, kTUnseen, P.unseen[i], 5);
-    for (int rel = 0; rel < kPlayers; ++rel) {
+    for (int rel = 0; rel < P.seats; ++rel) {
       if (owned[rel] & static_cast<uint64_t>(def.bit)) {
         f[kTOwned + rel] = 1;
         continue;
@@ -1275,7 +1276,7 @@ void WritePairs(const Position& P, std::vector<Pair>* pairs) {
     both(t, P.BlueprintToken(g.owner, g.type), kUsesBlueprint, kBlueprintOf);
     if (g.owner < kPlayers) both(P.PlayerToken(g.owner), t, kOwns, kOwnedBy);
   }
-  for (int id = 0; id < kPlayers; ++id) {
+  for (int id = 0; id < P.seats; ++id) {
     for (int type = 0; type < 4; ++type) {
       both(P.PlayerToken(id), P.BlueprintToken(id, type), kOwns, kOwnedBy);
     }
@@ -1656,9 +1657,8 @@ void WriteMove(const Position& P, int actor, Action a, Move* m, float* f) {
 }  // namespace
 
 void Encode(const EclipseState& state, int viewer, const std::vector<Action>& legal, Encoding* out) {
-  SPIEL_CHECK_EQ(state.RawState().players.size(), kPlayers);
   const Position P(state, viewer);
-  const int count[kTokenTypes] = {1, kPlayers, P.nhex, P.ngroup, P.nbp, P.ntech};
+  const int count[kTokenTypes] = {1, P.seats, P.nhex, P.ngroup, P.nbp, P.ntech};
   float* row[kTokenTypes];
   for (int t = 0; t < kTokenTypes; ++t) {
     out->count[t] = count[t];
@@ -1669,7 +1669,7 @@ void Encode(const EclipseState& state, int viewer, const std::vector<Action>& le
   WritePlayers(P, row[kPlayer]);
   const Graph graph(P);
   Mover movers[kPlayers];
-  for (int p = 0; p < kPlayers; ++p) movers[p] = MoverOf(P, graph, p);
+  for (int p = 0; p < P.seats; ++p) movers[p] = MoverOf(P, graph, p);
   WriteHexes(P, graph, movers, row[kHex]);
   WriteShips(P, graph, movers, row[kShips]);
   WriteBlueprints(P, row[kBlueprint]);

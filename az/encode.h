@@ -11,7 +11,7 @@ constexpr int kMaxTokens = 250;
 // Headroom for factions / parts added to the engine later.
 constexpr int kSpeciesW = 16, kShipTypeW = 8, kPartIdW = 64, kTechIdW = 48, kMinorW = 16;
 constexpr int kPlanetW = 8, kTracks = 3, kColors = 5;
-constexpr int kRelW = 6;  // rel seat 0-3, NPC, none
+constexpr int kRelW = kPlayers + 2;  // rel seat, NPC, none
 
 enum StatsF {  // a ship's or a part's stats
   kStInit, kStComputer, kStShield, kStHull, kStDrive, kStEnergy,
@@ -28,7 +28,8 @@ enum TileF {  // a sector tile
 };
 
 enum GlobalF {
-  kGRound, kGRoundHot, kGPhase = kGRoundHot + 10, kGActor = kGPhase + 4,
+  kGPlayers,                                  // [2 to 6 in this game]
+  kGRound = kGPlayers + 5, kGRoundHot, kGPhase = kGRoundHot + 10, kGActor = kGPhase + 4,
   kGNpcAiType = kGActor + kRelW,              // [GCDS, Guardian, Ancient][3 types]
   // Variant rules
   kGHyperlanes = kGNpcAiType + 9, kGRiftCannonRule, kGCommunityParts, kGCommunityRepMod,
@@ -46,7 +47,7 @@ enum GlobalF {
   kGMinorPool = kGTechUnseen + 40, kGPassed = kGMinorPool + kMinorW,
   kGRevealedCounts, kGRevealed = kGRevealedCounts + 31,
   kGDeclined = kGRevealed + 31,               // [proposer rel][partner rel]
-  kGMinorPending = kGDeclined + 16,           // rel one-hot
+  kGMinorPending = kGDeclined + kPlayers * kPlayers,           // rel one-hot
   // Explore
   kGShrinePlaced = kGMinorPending + kRelW,    // Lyra already placed one this Research
   kGExPhase, kGExPlayer = kGExPhase + 10,
@@ -78,14 +79,14 @@ enum PlayerF {
   kPSpecies, kPActivations = kPSpecies + kSpeciesW, kPTradeRate = kPActivations + 6,
   kPDiscPenalty, kPColonyTotal, kPColonyReady, kPRepSlots,
   kPViewer = kPRepSlots + 3, kPActor, kPPassed, kPEliminated, kPPassWouldStart,
-  kPTurnPos, kPPassPos = kPTurnPos + 4,
-  kPDiscsSectors = kPPassPos + 4, kPDiscsActions, kPDiscsReactions, kPDiscsFree, kPDiscsExtra,
+  kPTurnPos, kPPassPos = kPTurnPos + kPlayers,
+  kPDiscsSectors = kPPassPos + kPlayers, kPDiscsActions, kPDiscsReactions, kPDiscsFree, kPDiscsExtra,
   kPMoney, kPScience, kPMaterials, kPStored, kPIncome, kPUpkeep, kPNet, kPUpkeepNext,
   kPNetNext, kPProd, kPProdNext = kPProd + 3, kPCubes = kPProdNext + 3,
   kPGraveyard = kPCubes + 3, kPTechCount = kPGraveyard + 3,
   kPTechs = kPTechCount + 3, kPVp = kPTechs + 40,  // 9 sources then total
   kPRepTiles = kPVp + 10, kPRepValues,        // [value], viewer only
-  kPAmbassadorFrom = kPRepValues + 4, kPAmbassadorsHeld = kPAmbassadorFrom + 4,
+  kPAmbassadorFrom = kPRepValues + 4, kPAmbassadorsHeld = kPAmbassadorFrom + kPlayers,
   kPAmbassadorsPending, kPTraitor, kPDiscoveryVpTiles, kPArtifactChunks, kPWarpEligible,
   kPOrbitals, kPMonoliths, kPUnits, kPBuildCost = kPUnits + 4,
   kPInventory = kPBuildCost + 6, kPMinor = kPInventory + kPartIdW,
@@ -107,17 +108,17 @@ enum HexF {
   kHPlaced, kHQ, kHR, kHDistance, kHTile,
   kHOwner = kHTile + kTileW, kHOccupied = kHOwner + kRelW,
   kHFree = kHOccupied + kPlanetW, kHDiscovery = kHFree + kPlanetW, kHOrbital, kHMonolith,
-  kHWarpVp, kHPinned, kHExplore = kHPinned + 4, kHReachable = kHExplore + 4,
-  kHTravel = kHReachable + 4, kHBattleOrder = kHTravel + 4, kHBattle, kHActiveBattle,
+  kHWarpVp, kHPinned, kHExplore = kHPinned + kPlayers, kHReachable = kHExplore + kPlayers,
+  kHTravel = kHReachable + kPlayers, kHBattleOrder = kHTravel + kPlayers, kHBattle, kHActiveBattle,
   kHExploreZone, kHRetreatOption, kHPopAttack, kHInfluenceChoice, kHDiscoveryChoice,
   kHUncontrolled, kHOrbitalFull, kHShrines, kHHome = kHShrines + 4,  // shrines: money, science, materials, gray
-  kHRollPending = kHHome + 4,                 // home of rel seat; then supernova / black hole roll
+  kHRollPending = kHHome + kPlayers,                 // home of rel seat; then supernova / black hole roll
   kHExplodeOdds,                              // Supernova, this Round's Cleanup
   kHPulsarLast, kHPulsarUser = kHPulsarLast + 3,  // last action [build, move, upgrade], by rel seat
-  kHPulsarUsed = kHPulsarUser + 4,            // [rel seat] already used it this Round
-  kHNebulaPart = kHPulsarUsed + 4,            // [a, b, c]; all three share a's q, r
+  kHPulsarUsed = kHPulsarUser + kPlayers,            // [rel seat] already used it this Round
+  kHNebulaPart = kHPulsarUsed + kPlayers,            // [a, b, c]; all three share a's q, r
   kHExploreGen = kHNebulaPart + 3,            // [rel seat] could explore with the Generator
-  kHTilesLeft = kHExploreGen + 4,             // empty hex: tiles its ring can still give
+  kHTilesLeft = kHExploreGen + kPlayers,             // empty hex: tiles its ring can still give
   kHRepDraw,                                  // Reputation draws for wiping the others here
   kHPopulate,                                 // planets the viewer can populate now
   kHFrontier,                                 // has a Wormhole facing unexplored space
@@ -146,7 +147,7 @@ enum TechF {
                                               // adv-materials warp wormhole-generator
   kTOffered = kTUnlocks + 8, kTUnseen,
   kTPrice,                                    // [rel seat], best track with room
-  kTBuyable = kTPrice + 4, kTOwned = kTBuyable + 4, kTechW = kTOwned + 4
+  kTBuyable = kTPrice + kPlayers, kTOwned = kTBuyable + kPlayers, kTechW = kTOwned + kPlayers
 };
 
 enum MoveKind {

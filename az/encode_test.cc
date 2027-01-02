@@ -1,4 +1,4 @@
-// encode_test [seconds]: random and scripted 4-player games with all modules against the encoder's guarantees.
+// encode_test [seconds]: random and scripted games of 2 to 6 players with all modules against the encoder's guarantees.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -23,6 +23,7 @@ using Clock = std::chrono::steady_clock;
 namespace {
 
 std::mt19937_64 rng(7);
+int seats_in_game = 0;
 
 std::string MoveKey(const Encoding& e, size_t i) {
   std::string k(reinterpret_cast<const char*>(&e.moves[i]), sizeof(Move));
@@ -49,8 +50,8 @@ void CheckShape(const Encoding& e, size_t legal) {
 
 // The encoder re-implements two engine rules without allocating; hold it to them.
 void CheckAgainstEngine(const ::State& s, int viewer, const Encoding& e) {
-  for (int rel = 0; rel < kPlayers; ++rel) {
-    const int p = (viewer + rel) % kPlayers;
+  for (int rel = 0; rel < seats_in_game; ++rel) {
+    const int p = (viewer + rel) % seats_in_game;
     std::set<std::pair<int, int>> want, got;
     for (const HexCoord& z : legal_explore_zones(s, p)) want.insert({z.q, z.r});
     for (int h = 0; h < e.count[kHex]; ++h) {
@@ -76,7 +77,7 @@ void CheckAgainstEngine(const ::State& s, int viewer, const Encoding& e) {
 int hidden_changes = 0;
 void Scramble(::State& s, int viewer) {
   const auto tile = [] { return static_cast<ReputationTiles>(rng() % 4); };
-  for (int p = 0; p < kPlayers; ++p) {
+  for (int p = 0; p < seats_in_game; ++p) {
     if (p == viewer) continue;
     for (auto& slot : s.players[p].reputation_track) {
       if (!slot.holds_ambassador && slot.rep_value != ReputationTiles::NONE) {
@@ -150,8 +151,8 @@ void CheckRotation(const Encoding& a, const Encoding& b, int k) {
     n += a.count[t];
   }
   const auto row_in_a = [&](int t, int i) {
-    if (t == kPlayer) return (i + k) % kPlayers;
-    if (t == kBlueprint && i < 4 * kPlayers) return ((i / 4 + k) % kPlayers) * 4 + i % 4;
+    if (t == kPlayer) return (i + k) % seats_in_game;
+    if (t == kBlueprint && i < 4 * seats_in_game) return ((i / 4 + k) % seats_in_game) * 4 + i % 4;
     return i;
   };
   const auto token_in_a = [&](int token) {
@@ -160,7 +161,7 @@ void CheckRotation(const Encoding& a, const Encoding& b, int k) {
     while (offset[t] > token || !a.count[t]) --t;
     return offset[t] + row_in_a(t, token - offset[t]);
   };
-  const std::vector<int> seats[kTokenTypes] = {  // offsets of per-seat blocks of 4
+  const std::vector<int> seats[kTokenTypes] = {  // offsets of per-seat blocks
       {kGActor, kGExPlayer, kGActiveOwner, kGDipProposer, kGDipPartner, kGUpkeepPlayer,
        kGCbAttacker, kGCbDefender, kGCbPending, kGCbRepPlayer, kGCbInfluencePlayer,
        kGCbDiscoveryPlayer, kGMinorPending},
@@ -175,13 +176,17 @@ void CheckRotation(const Encoding& a, const Encoding& b, int k) {
       std::vector<float> x(a.token[t].begin() + row_in_a(t, i) * w, a.token[t].begin() + (row_in_a(t, i) + 1) * w);
       std::vector<float> y(b.token[t].begin() + i * w, b.token[t].begin() + (i + 1) * w);
       for (int base : seats[t]) {
-        const std::vector<float> old(y.begin() + base, y.begin() + base + 4);
-        for (int r = 0; r < 4; ++r) y[base + (r + k) % 4] = old[r];
+        const std::vector<float> old(y.begin() + base, y.begin() + base + seats_in_game);
+        for (int r = 0; r < seats_in_game; ++r) y[base + (r + k) % seats_in_game] = old[r];
       }
       std::vector<std::pair<int, int>> mine;  // viewer-only or viewer-relative by design
       if (t == kGlobal) {
-        const std::vector<float> old(y.begin() + kGDeclined, y.begin() + kGDeclined + 16);
-        for (int r = 0; r < 16; ++r) y[kGDeclined + (r / 4 + k) % 4 * 4 + (r % 4 + k) % 4] = old[r];
+        const std::vector<float> old(y.begin() + kGDeclined, y.begin() + kGDeclined + kPlayers * kPlayers);
+        for (int a = 0; a < seats_in_game; ++a) {
+          for (int b = 0; b < seats_in_game; ++b) {
+            y[kGDeclined + (a + k) % seats_in_game * kPlayers + (b + k) % seats_in_game] = old[a * kPlayers + b];
+          }
+        }
         mine = {{kGCbRepDrawn, 4}, {kGRevealed, 31}};
       }
       if (t == kPlayer) mine = {{kPViewer, 1}, {kPRepValues, 4}, {kPVp, 1}, {kPVp + 4, 1}, {kPVp + 9, 1}, {kPDiplomacy, 9}};
@@ -299,7 +304,7 @@ void CheckStaged(const open_spiel::State& state, int viewer) {
     } else if (stage == 2) {
       s.diplomacy_state.phase = DiplomacyState::Phase::choose_rearrange;
       s.diplomacy_state.player_id = viewer;
-      s.diplomacy_state.partner_id = (viewer + 1) % kPlayers;
+      s.diplomacy_state.partner_id = (viewer + 1) % seats_in_game;
       s.diplomacy_state.rearrange_side = 0;
       for (auto& slot : s.players[viewer].reputation_track) {
         if (slot.kind == ReputationSlotKind::AMBASSADOR_OR_REP && !slot.holds_ambassador) {
@@ -402,7 +407,9 @@ int main(int argc, char** argv) {
   const auto start = Clock::now();
   int g = 0;
   for (; std::chrono::duration<double>(Clock::now() - start).count() < seconds; ++g) {
+    seats_in_game = 2 + g % 5;
     auto game = open_spiel::LoadGame("eclipse", {{"rng_seed", open_spiel::GameParameter(g + 1)},
+                                                 {"players", open_spiel::GameParameter(seats_in_game)},
                                                  {"randomize_races", open_spiel::GameParameter(true)},
                                                  {"randomize_modules", open_spiel::GameParameter(true)}});
     auto state = game->NewInitialState();
@@ -451,7 +458,7 @@ int main(int argc, char** argv) {
           Encode(c, viewer, legal, &other);
           SPIEL_CHECK_TRUE(Same(e, other));
           Encode(es, 0, legal, &e);
-          for (int k = 1; k < kPlayers; ++k) {
+          for (int k = 1; k < seats_in_game; ++k) {
             Encode(es, k, legal, &other);
             CheckRotation(e, other, k);
           }

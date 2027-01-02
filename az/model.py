@@ -15,7 +15,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-TYPES, RELATIONS, PLAYERS, GLOBAL, PLAYER = 6, 11, 4, 0, 1  # as in encoding.h
+TYPES, RELATIONS, PLAYERS, GLOBAL, PLAYER = 6, 11, 6, 0, 1  # as in encoding.h
 
 
 # index_select / index_copy, not x[i]: the backward of advanced indexing is many times slower on the GPU.
@@ -74,7 +74,7 @@ class Model(nn.Module):
         self.hid, self.score = nn.Linear(d, d), nn.Linear(d, 1)
 
     def forward(self, b):
-        """A `collate` batch -> move logits [B, M] (-inf past the end), value logits [B, 4], VP [B, 4]."""
+        """A `collate` batch -> move logits [B, M] (-inf past the end), value logits and VP [B, PLAYERS] (-inf and unused past the last player)."""
         B, T = b["mask"].shape
         d = self.config["d"]
         h = self.feat.weight.new_zeros(B * T, d)
@@ -212,7 +212,7 @@ def write_samples(path, s):
 def fake_samples(n, layout, rng):
     """Random encodings whose targets follow feature 0: of the move (policy), of the player (value)."""
     widths, move_width, kinds = layout
-    count = np.stack([np.ones(n), np.full(n, PLAYERS), rng.integers(3, 30, n), rng.integers(0, 15, n),
+    count = np.stack([np.ones(n), rng.integers(2, PLAYERS + 1, n), rng.integers(3, 30, n), rng.integers(0, 15, n),
                       rng.integers(1, 9, n), rng.integers(0, 9, n)], 1).astype("u1")
     tokens = count.sum(1, dtype=np.int64)
     s = {"layout": layout, "count": count, "npairs": rng.integers(0, 120, n).astype("<u2"),
@@ -229,7 +229,9 @@ def fake_samples(n, layout, rng):
     owner = np.repeat(np.arange(n), s["nmoves"])
     weight = np.exp(3 * s["feat"][:, 0].astype("f4"))
     s["policy"] = (weight / np.bincount(owner, weight)[owner]).astype("<f4")
-    win = np.exp(2 * s["tok1"][:, 0].astype("f4")).reshape(n, PLAYERS)
+    sits = np.arange(PLAYERS) < count[:, PLAYER, None]
+    win = np.zeros((n, PLAYERS), "f4")
+    win[sits] = np.exp(2 * s["tok1"][:, 0].astype("f4"))
     s["value"] = (win / win.sum(1, keepdims=True)).astype("<f4")
     s["vp"] = rng.random((n, PLAYERS)).astype("<f4")
     return s
@@ -285,7 +287,7 @@ def losses(model, b):
     logp = F.log_softmax(policy.float(), 1).masked_fill(~b["move_mask"], 0)
     logv = F.log_softmax(value.float(), 1).masked_fill(~b["player_mask"], 0)
     return (-(b["policy"] * logp).sum(1).mean(), -(b["value"] * logv).sum(1).mean(),
-            F.mse_loss(vp.float(), b["vp"]))
+            ((vp.float() - b["vp"]) ** 2)[b["player_mask"]].mean())
 
 
 def check(net_test):

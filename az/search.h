@@ -1,4 +1,4 @@
-// PUCT tree search for 4-player Eclipse: each seat maximises its own win share.
+// PUCT tree search for Eclipse: each seat maximises its own win share.
 //
 // One tree per seat's run of decisions. Every simulation re-deals what the root
 // seat cannot see, and draws (dice, tiles, techs) are sampled when they happen:
@@ -16,7 +16,7 @@
 
 namespace eclipse_az {
 
-using Shares = std::array<float, kPlayers>;  // win share per absolute seat
+using Shares = std::array<float, kPlayers>;  // win share per absolute seat, 0 where nobody sits
 
 struct Rng {
   uint64_t s;
